@@ -15,6 +15,7 @@ $SetupPath = Join-Path $DistDir "${AppName}_Setup.exe"
 $PortableZipPath = Join-Path $DistDir "${AppName}_Windows11_便携版.zip"
 $VenvPython = Join-Path $RootDir ".venv\Scripts\python.exe"
 $BuildLogPath = Join-Path $RootDir "build\windows_setup_build.log"
+$IconPath = Join-Path $RootDir "assets\AppIcon.ico"
 
 New-Item -ItemType Directory -Force -Path (Split-Path $BuildLogPath -Parent) | Out-Null
 try {
@@ -218,7 +219,7 @@ function Build-PyInstallerSetup {
         --windowed `
         --onefile `
         --name "${AppName}_Setup" `
-        --icon "assets\AppIcon.ico" `
+        --icon $IconPath `
         --distpath $DistDir `
         --workpath $SetupWorkDir `
         --specpath $SetupSpecDir `
@@ -272,6 +273,7 @@ Assert-File (Join-Path $RootDir "backend_generate.py") "缺少 Excel/Word 后端
 Assert-File (Join-Path $RootDir "backend_import_workbook.py") "缺少 Excel 同步后端"
 Assert-File (Join-Path $RootDir "requirements.txt") "缺少 Python 依赖文件"
 Assert-File (Join-Path $RootDir "scripts\windows_setup_launcher.py") "缺少 Windows 一键安装器脚本"
+Assert-File $IconPath "缺少 Windows 程序图标"
 
 Ensure-Venv
 
@@ -298,7 +300,7 @@ try {
         --windowed `
         --onedir `
         --name $AppName `
-        --icon "assets\AppIcon.ico" `
+        --icon $IconPath `
         --distpath $DistDir `
         --workpath $WorkDir `
         --specpath $SpecDir `
