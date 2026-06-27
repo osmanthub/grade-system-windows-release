@@ -85,116 +85,120 @@ def join_range(qids: list[str]) -> str:
 def read_workbook(path: Path) -> dict:
     wb = load_workbook(path, data_only=False)
     values_wb = load_workbook(path, data_only=True, read_only=True)
-    for sheet in ("参数设置", "题目设置", "成绩录入"):
-        if sheet not in wb.sheetnames:
-            raise ValueError(f"缺少工作表：{sheet}")
+    try:
+        for sheet in ("参数设置", "题目设置", "成绩录入"):
+            if sheet not in wb.sheetnames:
+                raise ValueError(f"缺少工作表：{sheet}")
 
-    settings = wb["参数设置"]
-    settings_values = values_wb["参数设置"]
-    question_ws = wb["题目设置"]
-    question_values = values_wb["题目设置"]
-    score_ws = wb["成绩录入"]
-    score_values = values_wb["成绩录入"]
+        settings = wb["参数设置"]
+        settings_values = values_wb["参数设置"]
+        question_ws = wb["题目设置"]
+        question_values = values_wb["题目设置"]
+        score_ws = wb["成绩录入"]
+        score_values = values_wb["成绩录入"]
 
-    type_rows: list[tuple[str, int, float]] = []
-    for row in range(TYPE_START_ROW, TYPE_START_ROW + MAX_TYPE_SCAN):
-        name = clean(settings_values.cell(row, 1).value) or clean(settings.cell(row, 1).value)
-        count = int(number(settings_values.cell(row, 2).value, number(settings.cell(row, 2).value, 0)))
-        score = number(settings_values.cell(row, 3).value, number(settings.cell(row, 3).value, 0))
-        if name and count > 0:
-            type_rows.append((name, count, score))
+        type_rows: list[tuple[str, int, float]] = []
+        for row in range(TYPE_START_ROW, TYPE_START_ROW + MAX_TYPE_SCAN):
+            name = clean(settings_values.cell(row, 1).value) or clean(settings.cell(row, 1).value)
+            count = int(number(settings_values.cell(row, 2).value, number(settings.cell(row, 2).value, 0)))
+            score = number(settings_values.cell(row, 3).value, number(settings.cell(row, 3).value, 0))
+            if name and count > 0:
+                type_rows.append((name, count, score))
 
-    questions: list[dict] = []
-    q_number = 1
-    for qtype_default, count, score_default in type_rows:
-        for _ in range(count):
-            row = QUESTION_START_ROW + q_number - 1
-            qid = clean(question_values.cell(row, 1).value) or f"Q{q_number}"
-            qtype = clean(question_values.cell(row, 2).value) or qtype_default
-            max_score = number(question_values.cell(row, 3).value, score_default)
-            questions.append(
-                {
-                    "qid": qid,
-                    "type": qtype,
-                    "max_score": max_score,
-                    "knowledge": clean(question_values.cell(row, 4).value) or clean(question_ws.cell(row, 4).value),
-                    "target": clean(question_values.cell(row, 5).value) or clean(question_ws.cell(row, 5).value),
-                }
-            )
-            q_number += 1
+        questions: list[dict] = []
+        q_number = 1
+        for qtype_default, count, score_default in type_rows:
+            for _ in range(count):
+                row = QUESTION_START_ROW + q_number - 1
+                qid = clean(question_values.cell(row, 1).value) or f"Q{q_number}"
+                qtype = clean(question_values.cell(row, 2).value) or qtype_default
+                max_score = number(question_values.cell(row, 3).value, score_default)
+                questions.append(
+                    {
+                        "qid": qid,
+                        "type": qtype,
+                        "max_score": max_score,
+                        "knowledge": clean(question_values.cell(row, 4).value) or clean(question_ws.cell(row, 4).value),
+                        "target": clean(question_values.cell(row, 5).value) or clean(question_ws.cell(row, 5).value),
+                    }
+                )
+                q_number += 1
 
-    if not questions:
-        for row in range(QUESTION_START_ROW, question_ws.max_row + 1):
-            qid = clean(question_values.cell(row, 1).value) or clean(question_ws.cell(row, 1).value)
-            qtype = clean(question_values.cell(row, 2).value) or clean(question_ws.cell(row, 2).value)
-            max_score = number(question_values.cell(row, 3).value, number(question_ws.cell(row, 3).value, 0))
+        if not questions:
+            for row in range(QUESTION_START_ROW, question_ws.max_row + 1):
+                qid = clean(question_values.cell(row, 1).value) or clean(question_ws.cell(row, 1).value)
+                qtype = clean(question_values.cell(row, 2).value) or clean(question_ws.cell(row, 2).value)
+                max_score = number(question_values.cell(row, 3).value, number(question_ws.cell(row, 3).value, 0))
+                if not qid or not qtype or max_score <= 0:
+                    continue
+                questions.append(
+                    {
+                        "qid": qid,
+                        "type": qtype,
+                        "max_score": max_score,
+                        "knowledge": clean(question_values.cell(row, 4).value) or clean(question_ws.cell(row, 4).value),
+                        "target": clean(question_values.cell(row, 5).value) or clean(question_ws.cell(row, 5).value),
+                    }
+                )
+        for question in questions:
+            qid = question["qid"]
+            qtype = question["type"]
+            max_score = question["max_score"]
             if not qid or not qtype or max_score <= 0:
                 continue
-            questions.append(
-                {
-                    "qid": qid,
-                    "type": qtype,
-                    "max_score": max_score,
-                    "knowledge": clean(question_values.cell(row, 4).value) or clean(question_ws.cell(row, 4).value),
-                    "target": clean(question_values.cell(row, 5).value) or clean(question_ws.cell(row, 5).value),
-                }
-            )
-    for question in questions:
-        qid = question["qid"]
-        qtype = question["type"]
-        max_score = question["max_score"]
-        if not qid or not qtype or max_score <= 0:
-            continue
 
-    ordered_types = []
-    for name in [row[0] for row in type_rows] + [question["type"] for question in questions]:
-        if name and name not in ordered_types:
-            ordered_types.append(name)
+        ordered_types = []
+        for name in [row[0] for row in type_rows] + [question["type"] for question in questions]:
+            if name and name not in ordered_types:
+                ordered_types.append(name)
 
-    question_types = []
-    for type_name in ordered_types:
-        scores = [question["max_score"] for question in questions if question["type"] == type_name]
-        if scores:
-            question_types.append({"name": type_name, "count": len(scores), "points": compact_points(scores)})
+        question_types = []
+        for type_name in ordered_types:
+            scores = [question["max_score"] for question in questions if question["type"] == type_name]
+            if scores:
+                question_types.append({"name": type_name, "count": len(scores), "points": compact_points(scores)})
 
-    def grouped_items(field: str) -> list[dict]:
-        groups: dict[str, list[str]] = {}
-        order: list[str] = []
-        for question in questions:
-            for label in split_labels(question[field]):
-                if label not in groups:
-                    groups[label] = []
-                    order.append(label)
-                groups[label].append(question["qid"])
-        return [{"name": label, "question_ids": join_range(groups[label])} for label in order]
+        def grouped_items(field: str) -> list[dict]:
+            groups: dict[str, list[str]] = {}
+            order: list[str] = []
+            for question in questions:
+                for label in split_labels(question[field]):
+                    if label not in groups:
+                        groups[label] = []
+                        order.append(label)
+                    groups[label].append(question["qid"])
+            return [{"name": label, "question_ids": join_range(groups[label])} for label in order]
 
-    question_columns = locate_question_score_columns(score_ws, len(questions), score_values)
-    students = []
-    for row in range(SCORE_START_ROW, score_ws.max_row + 1):
-        student_id = clean(score_values.cell(row, SCORE_STUDENT_ID_COL).value) or clean(score_ws.cell(row, SCORE_STUDENT_ID_COL).value)
-        name = clean(score_values.cell(row, SCORE_NAME_COL).value) or clean(score_ws.cell(row, SCORE_NAME_COL).value)
-        gender = clean(score_values.cell(row, SCORE_GENDER_COL).value) or clean(score_ws.cell(row, SCORE_GENDER_COL).value)
-        usual = clean(score_values.cell(row, SCORE_USUAL_COL).value) or clean(score_ws.cell(row, SCORE_USUAL_COL).value)
-        scores = [
-            clean(score_values.cell(row, question_columns.column_for(idx)).value) or clean(score_ws.cell(row, question_columns.column_for(idx)).value)
-            for idx, _ in enumerate(questions)
-        ]
-        if student_id or name or any(score for score in scores):
-            students.append({"student_id": student_id, "name": name, "gender": gender, "usual": usual, "scores": scores})
+        question_columns = locate_question_score_columns(score_ws, len(questions), score_values)
+        students = []
+        for row in range(SCORE_START_ROW, score_ws.max_row + 1):
+            student_id = clean(score_values.cell(row, SCORE_STUDENT_ID_COL).value) or clean(score_ws.cell(row, SCORE_STUDENT_ID_COL).value)
+            name = clean(score_values.cell(row, SCORE_NAME_COL).value) or clean(score_ws.cell(row, SCORE_NAME_COL).value)
+            gender = clean(score_values.cell(row, SCORE_GENDER_COL).value) or clean(score_ws.cell(row, SCORE_GENDER_COL).value)
+            usual = clean(score_values.cell(row, SCORE_USUAL_COL).value) or clean(score_ws.cell(row, SCORE_USUAL_COL).value)
+            scores = [
+                clean(score_values.cell(row, question_columns.column_for(idx)).value) or clean(score_ws.cell(row, question_columns.column_for(idx)).value)
+                for idx, _ in enumerate(questions)
+            ]
+            if student_id or name or any(score for score in scores):
+                students.append({"student_id": student_id, "name": name, "gender": gender, "usual": usual, "scores": scores})
 
-    return {
-        "ok": True,
-        "course_name": clean(settings_values["B3"].value) or clean(settings["B3"].value),
-        "class_name": clean(settings_values["B4"].value) or clean(settings["B4"].value),
-        "term": "",
-        "student_count": max(int(number(settings_values["B7"].value, number(settings["B7"].value, len(students)))), len(students), 1),
-        "usual_weight": number(settings_values["B5"].value, number(settings["B5"].value, 0.3)),
-        "final_weight": number(settings_values["B6"].value, number(settings["B6"].value, 0.7)),
-        "question_types": question_types,
-        "knowledge_points": grouped_items("knowledge"),
-        "target_points": grouped_items("target"),
-        "students": students,
-    }
+        return {
+            "ok": True,
+            "course_name": clean(settings_values["B3"].value) or clean(settings["B3"].value),
+            "class_name": clean(settings_values["B4"].value) or clean(settings["B4"].value),
+            "term": "",
+            "student_count": max(int(number(settings_values["B7"].value, number(settings["B7"].value, len(students)))), len(students), 1),
+            "usual_weight": number(settings_values["B5"].value, number(settings["B5"].value, 0.3)),
+            "final_weight": number(settings_values["B6"].value, number(settings["B6"].value, 0.7)),
+            "question_types": question_types,
+            "knowledge_points": grouped_items("knowledge"),
+            "target_points": grouped_items("target"),
+            "students": students,
+        }
+    finally:
+        values_wb.close()
+        wb.close()
 
 
 def main(argv: list[str]) -> int:
