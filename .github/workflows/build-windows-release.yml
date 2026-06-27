@@ -1,0 +1,65 @@
+name: Build Windows Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "windows-v*"
+
+jobs:
+  build-windows:
+    name: Build Windows 11 installer
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Generate icon
+        shell: pwsh
+        run: |
+          python assets\generate_app_icon.py
+
+      - name: Run backend self-test
+        shell: pwsh
+        run: |
+          python windows_app.py --self-test
+
+      - name: Build Windows app and installer
+        shell: pwsh
+        run: |
+          .\scripts\build_windows_setup.ps1
+
+      - name: Verify release files
+        shell: pwsh
+        run: |
+          $setup = "release\windows\学生一体化成绩系统_Setup.exe"
+          $portable = "release\windows\学生一体化成绩系统_Windows11_便携版.zip"
+          $app = "release\windows\学生一体化成绩系统\学生一体化成绩系统.exe"
+          if (!(Test-Path $setup)) { throw "Missing setup file: $setup" }
+          if (!(Test-Path $portable)) { throw "Missing portable zip: $portable" }
+          if (!(Test-Path $app)) { throw "Missing app exe: $app" }
+          Get-Item $setup, $portable, $app | Select-Object FullName, Length
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 学生一体化成绩系统-Windows11-Setup
+          path: |
+            release/windows/学生一体化成绩系统_Setup.exe
+            release/windows/学生一体化成绩系统_Windows11_便携版.zip
+            build/windows_setup_build.log
+          if-no-files-found: error
+          retention-days: 30

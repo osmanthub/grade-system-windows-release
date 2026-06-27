@@ -1,0 +1,57 @@
+{
+  "course_name": "高等几何测试",
+  "class_name": "测试班",
+  "term": "2025-2026学年第2学期",
+  "student_count": 2,
+  "usual_weight": 0.3,
+  "final_weight": 0.7,
+  "output_dir": "/Users/osmant/Desktop/workspace/Project003_学生成绩分析评价App/output/native_app_test",
+  "question_types": [
+    {
+      "name": "选择题",
+      "count": 2,
+      "points": "2"
+    },
+    {
+      "name": "证明题",
+      "count": 1,
+      "points": "10"
+    }
+  ],
+  "knowledge_points": [
+    {
+      "name": "基础概念",
+      "question_ids": "Q1,Q2"
+    },
+    {
+      "name": "推理论证",
+      "question_ids": "Q3"
+    }
+  ],
+  "target_points": [
+    {
+      "name": "课程目标1-理解基本概念",
+      "question_ids": "Q1,Q2"
+    },
+    {
+      "name": "课程目标2-具备推理论证能力",
+      "question_ids": "Q3"
+    }
+  ],
+  "students": [
+    {
+      "student_id": "001",
+      "name": "张三",
+      "gender": "男",
+      "usual": "90",
+      "scores": ["2", "1.5", "8"]
+    },
+    {
+      "student_id": "002",
+      "name": "李四",
+      "gender": "女",
+      "usual": "88",
+      "scores": ["2", "2", "9"]
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+Windows 11 发布说明
+
+重要结论：
+
+这个文件夹不是最终安装包，只是源码构建包。
+不要把这个文件夹直接发给普通用户安装。
+普通用户最终应该收到：
+
+   学生一体化成绩系统_Setup.exe
+
+推荐方式：
+
+1. 把项目推送到 GitHub。
+2. 在 GitHub 仓库中进入 Actions。
+3. 运行 Build Windows Release。
+4. 下载 artifact：
+
+   学生一体化成绩系统-Windows11-Setup
+
+5. 解压后，把其中的这个文件发给 Windows 用户：
+
+   学生一体化成绩系统_Setup.exe
+
+这个 Setup.exe 才是可以双击安装的软件。
+
+备用方式：
+
+如果不用 GitHub Actions，才把整个文件夹复制到 Windows 11 电脑。
+然后双击根目录中的：
+
+   BUILD_WINDOWS_SETUP.bat
+
+如果你想先检查 Windows 环境，不打包，可以先双击：
+
+   检查Windows环境.bat
+
+脚本会自动完成：
+   - 创建 Python 虚拟环境；
+   - 安装打包依赖；
+   - 运行程序后端自检；
+   - 生成 Windows 桌面程序；
+   - 生成便携 zip；
+   - 直接生成不依赖 Inno Setup 的一键安装包。
+
+   新版本不再要求先安装 Inno Setup。脚本会用 PyInstaller 再生成一个
+   Setup.exe，这个 Setup.exe 会把程序安装到当前 Windows 用户目录，
+   并创建桌面快捷方式和开始菜单快捷方式。
+
+生成成功后，把下面这个文件发给普通 Windows 用户：
+
+   release\windows\学生一体化成绩系统_Setup.exe
+
+普通用户只需要双击这个 Setup.exe 安装，不需要安装 Python，不需要打开源码文件夹。
+
+如果没有生成 Setup.exe，请先找下面两个日志：
+
+   WINDOWS_BUILD_LOG.txt
+   桌面\学生一体化成绩系统_WINDOWS_BUILD_LOG.txt
+
+如果这两个日志也没有，请双击：
+
+   检查Windows环境.bat
+
+然后把生成的 `WINDOWS_ENV_CHECK_LOG.txt` 发给开发者。
+
+如果脚本提示电脑没有 winget 或无法联网，请先手动安装：
+- Python 3.10 或更高版本；
+
+然后再次双击一键脚本。

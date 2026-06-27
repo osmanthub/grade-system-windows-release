@@ -1,0 +1,2373 @@
+import AppKit
+import Foundation
+import UniformTypeIdentifiers
+
+struct QuestionType {
+    var name: String
+    var count: Int
+    var points: String
+}
+
+struct GroupItem {
+    var name: String
+    var questionIds: String
+}
+
+struct StudentRow {
+    var studentId: String
+    var name: String
+    var gender: String
+    var usual: String
+    var scores: [String]
+}
+
+struct GradeChartBar {
+    let label: String
+    let value: Double
+    let caption: String
+    let color: NSColor
+}
+
+struct GradeChartSeries {
+    let title: String
+    let bars: [GradeChartBar]
+    let maxValue: Double
+    let unit: String
+}
+
+struct NormalDistributionPreview {
+    let scores: [Double]
+    let mean: Double
+    let standardDeviation: Double
+    let paperTotal: Double
+}
+
+struct CourseRecord {
+    let courseName: String
+    let className: String
+    let term: String
+    let courseDir: String
+    let configPath: String
+    let xlsxPath: String
+    let docxPath: String
+    let updatedAt: String
+}
+
+struct ClipboardColumnMapping {
+    var studentId: Int?
+    var name: Int?
+    var gender: Int?
+    var usual: Int?
+    var questions: [Int?]
+
+    static func simple(questionCount: Int) -> ClipboardColumnMapping {
+        simple(questionCount: questionCount, hasLeadingIndex: false)
+    }
+
+    static func simple(questionCount: Int, hasLeadingIndex: Bool) -> ClipboardColumnMapping {
+        let base = hasLeadingIndex ? 1 : 0
+        return ClipboardColumnMapping(
+            studentId: base,
+            name: base + 1,
+            gender: base + 2,
+            usual: base + 3,
+            questions: (0..<questionCount).map { base + 4 + $0 }
+        )
+    }
+}
+
+final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+final class NavigableTableTextField: NSTextField {
+    weak var navigationDelegate: TableKeyboardNavigationDelegate?
+
+    override func keyDown(with event: NSEvent) {
+        guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+
+        let key = event.specialKey
+        let direction: TableNavigationDirection?
+        switch key {
+        case .upArrow:
+            direction = .up
+        case .downArrow:
+            direction = .down
+        case .leftArrow:
+            direction = .left
+        case .rightArrow:
+            direction = .right
+        case .tab:
+            direction = event.modifierFlags.contains(.shift) ? .left : .right
+        default:
+            direction = nil
+        }
+
+        if let direction, navigationDelegate?.tableTextField(self, move: direction) == true {
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+final class NavigableFormTextField: NSTextField {
+    weak var navigationDelegate: FormKeyboardNavigationDelegate?
+
+    override func keyDown(with event: NSEvent) {
+        guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+
+        let direction: TableNavigationDirection?
+        switch event.specialKey {
+        case .upArrow:
+            direction = .up
+        case .downArrow:
+            direction = .down
+        case .leftArrow:
+            direction = .left
+        case .rightArrow:
+            direction = .right
+        case .tab:
+            direction = event.modifierFlags.contains(.shift) ? .left : .right
+        default:
+            direction = nil
+        }
+
+        if let direction, navigationDelegate?.formTextField(self, move: direction, currentText: currentEditor()?.string) == true {
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+enum TableNavigationDirection {
+    case up
+    case down
+    case left
+    case right
+}
+
+protocol TableKeyboardNavigationDelegate: AnyObject {
+    func tableTextField(_ field: NavigableTableTextField, move direction: TableNavigationDirection) -> Bool
+}
+
+protocol FormKeyboardNavigationDelegate: AnyObject {
+    func formTextField(_ field: NavigableFormTextField, move direction: TableNavigationDirection, currentText: String?) -> Bool
+}
+
+final class GradeChartPreviewView: NSView {
+    var series: [GradeChartSeries] = [] {
+        didSet { needsDisplay = true }
+    }
+    var normalDistribution: NormalDistributionPreview? {
+        didSet { needsDisplay = true }
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        NSColor.controlBackgroundColor.setFill()
+        dirtyRect.fill()
+
+        if let normalDistribution {
+            drawNormalDistribution(normalDistribution)
+            return
+        }
+
+        guard !series.isEmpty, series.contains(where: { !$0.bars.isEmpty }) else {
+            drawEmptyState()
+            return
+        }
+
+        let sectionGap: CGFloat = 18
+        let content = bounds.insetBy(dx: 18, dy: 16)
+        let sectionHeight = max(88, (content.height - sectionGap * CGFloat(max(series.count - 1, 0))) / CGFloat(max(series.count, 1)))
+        var y = content.minY
+
+        for chart in series {
+            drawSeries(chart, rect: NSRect(x: content.minX, y: y, width: content.width, height: sectionHeight))
+            y += sectionHeight + sectionGap
+        }
+    }
+
+    private func drawEmptyState() {
+        let text = "录入学生成绩后显示统计图预览"
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ]
+        let size = text.size(withAttributes: attributes)
+        text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2), withAttributes: attributes)
+    }
+
+    private func drawSeries(_ chart: GradeChartSeries, rect: NSRect) {
+        let titleAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: NSColor.labelColor
+        ]
+        chart.title.draw(at: NSPoint(x: rect.minX, y: rect.minY), withAttributes: titleAttributes)
+
+        guard !chart.bars.isEmpty else { return }
+        let labelWidth: CGFloat = 86
+        let valueWidth: CGFloat = 96
+        let rowHeight: CGFloat = min(22, max(16, (rect.height - 26) / CGFloat(chart.bars.count)))
+        let trackHeight: CGFloat = 8
+        let maxValue = max(chart.maxValue, chart.bars.map(\.value).max() ?? 1, 1)
+        var y = rect.minY + 26
+
+        for bar in chart.bars {
+            let labelAttributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 12),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ]
+            bar.label.draw(in: NSRect(x: rect.minX, y: y - 2, width: labelWidth - 10, height: rowHeight), withAttributes: labelAttributes)
+
+            let trackRect = NSRect(
+                x: rect.minX + labelWidth,
+                y: y + (rowHeight - trackHeight) / 2,
+                width: max(20, rect.width - labelWidth - valueWidth),
+                height: trackHeight
+            )
+            let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: 4, yRadius: 4)
+            NSColor.separatorColor.withAlphaComponent(0.22).setFill()
+            trackPath.fill()
+
+            let width = trackRect.width * CGFloat(min(max(bar.value / maxValue, 0), 1))
+            if width > 0 {
+                let barRect = NSRect(x: trackRect.minX, y: trackRect.minY, width: max(width, 3), height: trackRect.height)
+                let barPath = NSBezierPath(roundedRect: barRect, xRadius: 4, yRadius: 4)
+                bar.color.setFill()
+                barPath.fill()
+            }
+
+            let valueText = bar.caption.isEmpty ? "\(String(format: "%.1f", bar.value))\(chart.unit)" : bar.caption
+            let valueAttributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
+                .foregroundColor: NSColor.labelColor
+            ]
+            valueText.draw(in: NSRect(x: trackRect.maxX + 10, y: y - 2, width: valueWidth - 10, height: rowHeight), withAttributes: valueAttributes)
+            y += rowHeight
+        }
+    }
+
+    private func drawNormalDistribution(_ chart: NormalDistributionPreview) {
+        let content = bounds.insetBy(dx: 26, dy: 22)
+        let title = "期末成绩分布与正态曲线"
+        let subtitle = "均值 \(chart.mean.clean)，标准差 \(chart.standardDeviation.clean)，样本 \(chart.scores.count) 人"
+        let titleAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: NSColor.labelColor
+        ]
+        let subtitleAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ]
+        title.draw(at: NSPoint(x: content.minX, y: content.minY), withAttributes: titleAttributes)
+        subtitle.draw(at: NSPoint(x: content.minX, y: content.minY + 20), withAttributes: subtitleAttributes)
+
+        let plot = NSRect(x: content.minX + 16, y: content.minY + 52, width: content.width - 28, height: content.height - 82)
+        guard chart.paperTotal > 0, plot.width > 100, plot.height > 60 else { return }
+
+        let bands = histogramBands(scores: chart.scores, paperTotal: chart.paperTotal)
+        let maxCount = max(bands.map(\.count).max() ?? 1, 1)
+        let axisColor = NSColor.separatorColor.withAlphaComponent(0.65)
+        axisColor.setStroke()
+        let axis = NSBezierPath()
+        axis.move(to: NSPoint(x: plot.minX, y: plot.maxY))
+        axis.line(to: NSPoint(x: plot.maxX, y: plot.maxY))
+        axis.move(to: NSPoint(x: plot.minX, y: plot.minY))
+        axis.line(to: NSPoint(x: plot.minX, y: plot.maxY))
+        axis.lineWidth = 1
+        axis.stroke()
+
+        let barGap: CGFloat = 7
+        let barWidth = max(12, (plot.width - barGap * CGFloat(max(bands.count - 1, 0))) / CGFloat(max(bands.count, 1)))
+        for (index, band) in bands.enumerated() {
+            let x = plot.minX + CGFloat(index) * (barWidth + barGap)
+            let height = plot.height * CGFloat(Double(band.count) / Double(maxCount)) * 0.78
+            let rect = NSRect(x: x, y: plot.maxY - height, width: barWidth, height: height)
+            NSColor.systemBlue.withAlphaComponent(0.42).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
+
+            let labelAttributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ]
+            band.label.draw(in: NSRect(x: x - 4, y: plot.maxY + 6, width: barWidth + 8, height: 14), withAttributes: labelAttributes)
+            "\(band.count)".draw(in: NSRect(x: x, y: rect.minY - 16, width: barWidth, height: 12), withAttributes: labelAttributes)
+        }
+
+        if chart.scores.count >= 2, chart.standardDeviation > 0 {
+            let curve = NSBezierPath()
+            let startX = max(0, chart.mean - 3 * chart.standardDeviation)
+            let endX = min(chart.paperTotal, chart.mean + 3 * chart.standardDeviation)
+            let peak = normalDensity(chart.mean, mean: chart.mean, sd: chart.standardDeviation)
+            let steps = 96
+            for step in 0...steps {
+                let score = startX + (endX - startX) * Double(step) / Double(steps)
+                let density = normalDensity(score, mean: chart.mean, sd: chart.standardDeviation)
+                let x = plot.minX + CGFloat(score / chart.paperTotal) * plot.width
+                let y = plot.maxY - CGFloat(density / peak) * plot.height * 0.9
+                if step == 0 { curve.move(to: NSPoint(x: x, y: y)) } else { curve.line(to: NSPoint(x: x, y: y)) }
+            }
+            NSColor.systemRed.withAlphaComponent(0.82).setStroke()
+            curve.lineWidth = 2
+            curve.stroke()
+        }
+    }
+
+    private func histogramBands(scores: [Double], paperTotal: Double) -> [(label: String, count: Int)] {
+        let step = paperTotal <= 60 ? 10.0 : 20.0
+        var bands: [(String, Int)] = []
+        var start = 0.0
+        while start < paperTotal {
+            let end = min(start + step, paperTotal)
+            let count = scores.filter { $0 >= start && (end == paperTotal ? $0 <= end : $0 < end) }.count
+            bands.append(("\(Int(start))-\(Int(end))", count))
+            start = end
+        }
+        return bands
+    }
+
+    private func normalDensity(_ x: Double, mean: Double, sd: Double) -> Double {
+        let z = (x - mean) / sd
+        return exp(-0.5 * z * z) / (sd * sqrt(2 * Double.pi))
+    }
+}
+
+enum AppTheme {
+    static let pageBackground = NSColor(calibratedRed: 0.965, green: 0.968, blue: 0.973, alpha: 1.0)
+    static let panelBackground = NSColor(calibratedRed: 0.992, green: 0.993, blue: 0.996, alpha: 1.0)
+    static let groupedBackground = NSColor(calibratedRed: 0.948, green: 0.954, blue: 0.963, alpha: 1.0)
+    static let inputBackground = NSColor(calibratedRed: 0.999, green: 0.999, blue: 1.0, alpha: 1.0)
+    static let calculatedBackground = NSColor(calibratedRed: 0.942, green: 0.947, blue: 0.955, alpha: 1.0)
+    static let border = NSColor(calibratedRed: 0.81, green: 0.835, blue: 0.868, alpha: 1.0)
+    static let subtleBorder = NSColor(calibratedRed: 0.86, green: 0.88, blue: 0.905, alpha: 1.0)
+    static let accent = NSColor.controlAccentColor
+    static let softAccent = NSColor.controlAccentColor.withAlphaComponent(0.12)
+}
+
+final class MainWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, TableKeyboardNavigationDelegate, FormKeyboardNavigationDelegate {
+    let contentWidth: CGFloat = 1080
+    let sectionInset: CGFloat = 12
+    var sectionBodyWidth: CGFloat { contentWidth - sectionInset * 2 }
+    let courseField = NavigableFormTextField(string: "高等几何")
+    let classField = NavigableFormTextField(string: "2026级数学师范1班")
+    let termField = NavigableFormTextField(string: "2025-2026学年第2学期")
+    let studentCountField = NavigableFormTextField(string: "60")
+    let usualWeightField = NavigableFormTextField(string: "0.30")
+    let finalWeightField = NavigableFormTextField(string: "0.70")
+    let outputField = NavigableFormTextField(string: "\(NSHomeDirectory())/Documents/学生课业成绩分析输出")
+    let gradeSummaryText = NSTextView()
+    let attainmentSummaryText = NSTextView()
+    let questionTotalLabel = NSTextField(wrappingLabelWithString: "")
+    let courseArchiveLabel = NSTextField(wrappingLabelWithString: "尚未生成课程流程文件。")
+    let chartPreviewView = GradeChartPreviewView(frame: NSRect(x: 0, y: 0, width: 1040, height: 310))
+
+    var questionTypes: [QuestionType] = [
+        QuestionType(name: "选择题", count: 10, points: "2"),
+        QuestionType(name: "填空题", count: 5, points: "4"),
+        QuestionType(name: "计算题", count: 4, points: "10"),
+        QuestionType(name: "证明题", count: 2, points: "10")
+    ]
+    var knowledgeItems: [GroupItem] = [
+        GroupItem(name: "基础概念", questionIds: "Q1,Q2,Q3,Q11"),
+        GroupItem(name: "计算方法", questionIds: "Q4,Q5,Q12,Q16,Q17"),
+        GroupItem(name: "推理论证", questionIds: "Q18,Q19,Q20,Q21")
+    ]
+    var targetItems: [GroupItem] = [
+        GroupItem(name: "课程目标1-理解基本概念", questionIds: "Q1,Q2,Q3,Q11,Q12"),
+        GroupItem(name: "课程目标2-掌握计算方法", questionIds: "Q4,Q5,Q6,Q7,Q16,Q17,Q18"),
+        GroupItem(name: "课程目标3-具备推理论证能力", questionIds: "Q8,Q9,Q10,Q19,Q20,Q21")
+    ]
+    var students: [StudentRow] = []
+    var questionScores: [(qid: String, typeName: String, maxScore: Double)] = []
+    var currentCourseRecord: CourseRecord?
+    var recentCourseRecords: [CourseRecord] = []
+
+    let questionTypeTable = NSTableView()
+    let knowledgeTable = NSTableView()
+    let targetTable = NSTableView()
+    let studentTable = NSTableView()
+    var isNavigatingTableCell = false
+
+    var basicSettingFields: [NavigableFormTextField] {
+        [courseField, classField, termField, studentCountField, usualWeightField, finalWeightField, outputField]
+    }
+
+    convenience init() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1320, height: 860),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "学生一体化成绩统计和教学目标达成度报告"
+        window.minSize = NSSize(width: 1180, height: 720)
+        window.backgroundColor = AppTheme.pageBackground
+        window.isRestorable = false
+        window.center()
+        self.init(window: window)
+        rebuildQuestionsAndStudents(resetStudents: true)
+        buildUI()
+        loadCourseIndex()
+        updateCourseArchiveLabel()
+    }
+
+    func buildUI() {
+        guard let content = window?.contentView else { return }
+        configureBasicSettingFields()
+        let tabs = NSTabView()
+        tabs.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(tabs)
+        NSLayoutConstraint.activate([
+            tabs.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            tabs.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            tabs.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            tabs.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14)
+        ])
+
+        tabs.addTabViewItem(tabItem("1. 基本设置", view: basicSettingsView()))
+        tabs.addTabViewItem(tabItem("2. 题型与目标", view: questionAndGoalView()))
+        tabs.addTabViewItem(tabItem("3. 成绩录入", view: scoreEntryView()))
+        tabs.addTabViewItem(tabItem("4. 成绩统计报告", view: gradeStatisticsView()))
+        tabs.addTabViewItem(tabItem("5. 课程目标达成度分析", view: attainmentAnalysisView()))
+        tabs.selectTabViewItem(at: 0)
+        DispatchQueue.main.async {
+            tabs.selectTabViewItem(at: 0)
+        }
+    }
+
+    func tabItem(_ title: String, view: NSView) -> NSTabViewItem {
+        let item = NSTabViewItem(identifier: title)
+        item.label = title
+        item.view = view
+        return item
+    }
+
+    func configureBasicSettingFields() {
+        for field in basicSettingFields {
+            field.delegate = self
+            field.navigationDelegate = self
+            field.isEditable = true
+            field.isSelectable = true
+            field.isBordered = true
+            field.isBezeled = true
+            field.bezelStyle = .roundedBezel
+            field.drawsBackground = true
+            field.backgroundColor = .textBackgroundColor
+            field.focusRingType = .default
+            field.font = NSFont.systemFont(ofSize: 12)
+        }
+    }
+
+    func pageStack(in root: NSView, title: String, subtitle: String) -> NSStackView {
+        root.wantsLayer = true
+        root.layer?.backgroundColor = AppTheme.pageBackground.cgColor
+
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+
+        let document = FlippedDocumentView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = document
+
+        let stack = NSStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.orientation = .vertical
+        stack.spacing = 14
+        stack.alignment = .leading
+        stack.setContentHuggingPriority(.required, for: .vertical)
+        stack.setContentCompressionResistancePriority(.required, for: .vertical)
+        document.addSubview(stack)
+        root.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: root.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            document.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.widthAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.widthAnchor),
+
+            stack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 12),
+            stack.widthAnchor.constraint(equalToConstant: contentWidth),
+            document.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 14)
+        ])
+        stack.addArrangedSubview(pageHeader(title: title, subtitle: subtitle))
+        return stack
+    }
+
+    func pageHeader(title: String, subtitle: String) -> NSView {
+        let header = NSView()
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.wantsLayer = true
+        header.layer?.backgroundColor = AppTheme.pageBackground.cgColor
+
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = NSFont.systemFont(ofSize: 17, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        titleLabel.alignment = .left
+
+        let subtitleLabel = NSTextField(wrappingLabelWithString: subtitle)
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = NSFont.systemFont(ofSize: 12)
+        subtitleLabel.textColor = .secondaryLabelColor
+        subtitleLabel.alignment = .left
+
+        header.addSubview(titleLabel)
+        header.addSubview(subtitleLabel)
+        NSLayoutConstraint.activate([
+            header.widthAnchor.constraint(equalToConstant: contentWidth),
+            titleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor),
+            titleLabel.topAnchor.constraint(equalTo: header.topAnchor),
+            subtitleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            subtitleLabel.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            subtitleLabel.bottomAnchor.constraint(equalTo: header.bottomAnchor)
+        ])
+        header.setContentHuggingPriority(.required, for: .vertical)
+        header.setContentCompressionResistancePriority(.required, for: .vertical)
+        return header
+    }
+
+    func headingLabel(_ text: String, size: CGFloat = 13, weight: NSFont.Weight = .semibold) -> NSView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.spacing = 0
+        row.alignment = .centerY
+        let label = NSTextField(labelWithString: text)
+        label.font = NSFont.systemFont(ofSize: size, weight: weight)
+        label.textColor = .labelColor
+        label.alignment = .left
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        let spacer = NSView()
+        row.addArrangedSubview(label)
+        row.addArrangedSubview(spacer)
+        return row
+    }
+
+    func alignedButtonRow(_ buttons: [NSButton], width: CGFloat? = nil) -> NSStackView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.spacing = 8
+        row.alignment = .centerY
+        for button in buttons { row.addArrangedSubview(button) }
+        let spacer = NSView()
+        row.addArrangedSubview(spacer)
+        row.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        row.widthAnchor.constraint(equalToConstant: width ?? contentWidth).isActive = true
+        return row
+    }
+
+    func actionButton(_ title: String, action: Selector, primary: Bool = false, tooltip: String? = nil) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = NSFont.systemFont(ofSize: 12, weight: primary ? .semibold : .regular)
+        button.toolTip = tooltip
+        if primary, #available(macOS 10.14, *) {
+            button.bezelColor = NSColor.controlAccentColor.withAlphaComponent(0.18)
+        }
+        return button
+    }
+
+    func reportPreview(_ textView: NSTextView, height: CGFloat = 300) -> NSScrollView {
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = false
+        textView.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        textView.textColor = .labelColor
+        textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.isHorizontallyResizable = false
+        textView.isVerticallyResizable = true
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: sectionBodyWidth - 16, height: CGFloat.greatestFiniteMagnitude)
+
+        let scroll = NSScrollView()
+        scroll.documentView = textView
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.borderType = .noBorder
+        scroll.heightAnchor.constraint(equalToConstant: height).isActive = true
+        scroll.widthAnchor.constraint(equalToConstant: sectionBodyWidth).isActive = true
+        return scroll
+    }
+
+    func infoStrip(_ label: NSTextField) -> NSView {
+        label.font = NSFont.systemFont(ofSize: 12)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .left
+        label.maximumNumberOfLines = 2
+        label.lineBreakMode = .byWordWrapping
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 10
+        box.layer?.backgroundColor = AppTheme.groupedBackground.cgColor
+        box.layer?.borderColor = AppTheme.subtleBorder.cgColor
+        box.layer?.borderWidth = 1
+        box.addSubview(label)
+        NSLayoutConstraint.activate([
+            box.widthAnchor.constraint(equalToConstant: sectionBodyWidth),
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7)
+        ])
+        box.setContentHuggingPriority(.required, for: .vertical)
+        box.setContentCompressionResistancePriority(.required, for: .vertical)
+        return box
+    }
+
+    func formRow(_ label: String, _ field: NSTextField) -> NSStackView {
+        let title = NSTextField(labelWithString: label)
+        title.alignment = .left
+        title.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        title.widthAnchor.constraint(equalToConstant: 112).isActive = true
+        field.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        field.widthAnchor.constraint(greaterThanOrEqualToConstant: 540).isActive = true
+        field.font = NSFont.systemFont(ofSize: 12)
+        let row = NSStackView(views: [title, field])
+        row.orientation = .horizontal
+        row.spacing = 10
+        row.alignment = .centerY
+        row.setContentHuggingPriority(.required, for: .vertical)
+        row.setContentCompressionResistancePriority(.required, for: .vertical)
+        return row
+    }
+
+    func outputDirRow() -> NSStackView {
+        let title = NSTextField(labelWithString: "输出目录")
+        title.alignment = .left
+        title.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        title.widthAnchor.constraint(equalToConstant: 112).isActive = true
+        outputField.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        outputField.font = NSFont.systemFont(ofSize: 12)
+        outputField.widthAnchor.constraint(greaterThanOrEqualToConstant: 420).isActive = true
+        let chooser = actionButton("选择...", action: #selector(chooseOutputDirectory), tooltip: "选择 Excel 和 Word 报告保存位置。")
+        let row = NSStackView(views: [title, outputField, chooser])
+        row.orientation = .horizontal
+        row.spacing = 10
+        row.alignment = .centerY
+        row.setContentHuggingPriority(.required, for: .vertical)
+        row.setContentCompressionResistancePriority(.required, for: .vertical)
+        return row
+    }
+
+    func sectionBox(_ title: String, _ inner: NSView) -> NSView {
+        let content = NSStackView()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        content.orientation = .vertical
+        content.spacing = 10
+        content.alignment = .width
+        content.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        content.wantsLayer = true
+        content.layer?.cornerRadius = 10
+        content.layer?.backgroundColor = AppTheme.panelBackground.cgColor
+        content.layer?.borderColor = AppTheme.subtleBorder.cgColor
+        content.layer?.borderWidth = 1
+        content.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+
+        content.addArrangedSubview(headingLabel(title, size: 12, weight: .semibold))
+        content.addArrangedSubview(inner)
+        content.setContentHuggingPriority(.required, for: .vertical)
+        content.setContentCompressionResistancePriority(.required, for: .vertical)
+        return content
+    }
+
+    func basicSettingsView() -> NSView {
+        let root = NSView()
+        let stack = pageStack(
+            in: root,
+            title: "基本设置",
+            subtitle: "先填写课程、班级、学期、学生人数和成绩权重；后续成绩表、统计工作簿和 Word 报告都会引用这些信息。"
+        )
+
+        let grid = NSStackView()
+        grid.orientation = .vertical
+        grid.spacing = 8
+        grid.alignment = .leading
+        grid.setContentHuggingPriority(.required, for: .vertical)
+        grid.setContentCompressionResistancePriority(.required, for: .vertical)
+        grid.addArrangedSubview(formRow("课程名称", courseField))
+        grid.addArrangedSubview(formRow("班级", classField))
+        grid.addArrangedSubview(formRow("学期", termField))
+        grid.addArrangedSubview(formRow("学生人数", studentCountField))
+        grid.addArrangedSubview(formRow("平时分权重", usualWeightField))
+        grid.addArrangedSubview(formRow("期末权重", finalWeightField))
+        grid.addArrangedSubview(outputDirRow())
+
+        let hint = NSTextField(wrappingLabelWithString: "默认已经配置常见题型和课程目标。一般只需修改课程名称、班级、学期、学生人数，然后到“成绩录入”填写学生成绩。")
+        hint.font = NSFont.systemFont(ofSize: 12)
+        hint.textColor = .secondaryLabelColor
+        stack.addArrangedSubview(sectionBox("课程与评价参数", grid))
+        stack.addArrangedSubview(hint)
+
+        stack.addArrangedSubview(sectionBox("课程流程文件", courseArchivePanel()))
+        stack.addArrangedSubview(alignedButtonRow([
+            actionButton("应用学生人数并生成成绩表", action: #selector(applyStudentCount), primary: true, tooltip: "按当前学生人数重建成绩录入行。"),
+            actionButton("打开课程文件夹", action: #selector(openCurrentCourseFolder), tooltip: "打开当前课程保存的 Excel、Word、配置和流程记录文件夹。"),
+            actionButton("打开最近课程", action: #selector(openRecentCourseConfig), tooltip: "从最近生成的课程流程记录中恢复界面数据。")
+        ]))
+        return root
+    }
+
+    func courseArchivePanel() -> NSStackView {
+        let panel = NSStackView()
+        panel.orientation = .vertical
+        panel.spacing = 8
+        panel.alignment = .width
+        courseArchiveLabel.font = NSFont.systemFont(ofSize: 12)
+        courseArchiveLabel.textColor = .secondaryLabelColor
+        courseArchiveLabel.maximumNumberOfLines = 4
+        panel.addArrangedSubview(infoStrip(courseArchiveLabel))
+        panel.setContentHuggingPriority(.required, for: .vertical)
+        panel.setContentCompressionResistancePriority(.required, for: .vertical)
+        return panel
+    }
+
+    func questionAndGoalView() -> NSView {
+        let root = NSView()
+        let split = pageStack(
+            in: root,
+            title: "题型与目标",
+            subtitle: "设置题型数量、每题分值、课程目标题组和知识点题组。第二、第三个表就是课程目标设置表和知识点设置表，题号按 Q1、Q2、Q3 通排。"
+        )
+
+        configureTable(questionTypeTable, columns: [
+            ("name", "题型", 260),
+            ("count", "题目数量", 180),
+            ("points", "每题分值", 560)
+        ])
+        configureTable(knowledgeTable, columns: [
+            ("name", "知识点", 320),
+            ("questionIds", "题目序号", 680)
+        ])
+        configureTable(targetTable, columns: [
+            ("name", "课程目标", 360),
+            ("questionIds", "题目序号", 640)
+        ])
+
+        let questionTypePanel = NSStackView()
+        questionTypePanel.orientation = .vertical
+        questionTypePanel.spacing = 10
+        questionTypePanel.alignment = .width
+        questionTypePanel.setContentHuggingPriority(.required, for: .vertical)
+        questionTypePanel.addArrangedSubview(infoStrip(questionTotalLabel))
+        questionTypePanel.addArrangedSubview(alignedButtonRow([
+            actionButton("新增题型", action: #selector(addQuestionType), tooltip: "增加一种新的期末考试题型。"),
+            actionButton("删除题型", action: #selector(deleteQuestionType), tooltip: "删除当前选中的题型。"),
+            actionButton("应用题型并重建成绩表", action: #selector(applyQuestionTypes), primary: true, tooltip: "题型数量或分值修改后，点击这里同步成绩录入列。")
+        ], width: sectionBodyWidth))
+        questionTypePanel.addArrangedSubview(scroll(questionTypeTable, height: 250, width: sectionBodyWidth))
+        let questionTypeSection = sectionBox("期末考试题型设置", questionTypePanel)
+        split.addArrangedSubview(questionTypeSection)
+        split.setCustomSpacing(20, after: questionTypeSection)
+
+        let goals = NSStackView()
+        goals.orientation = .vertical
+        goals.spacing = 14
+        goals.alignment = .width
+        goals.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        goals.setContentHuggingPriority(.required, for: .vertical)
+        let targetPanel = NSStackView()
+        targetPanel.orientation = .vertical
+        targetPanel.spacing = 10
+        targetPanel.alignment = .width
+        targetPanel.setContentHuggingPriority(.required, for: .vertical)
+        targetPanel.addArrangedSubview(alignedButtonRow([
+            actionButton("新增课程目标", action: #selector(addTarget)),
+            actionButton("删除课程目标", action: #selector(deleteTarget))
+        ], width: sectionBodyWidth))
+        targetPanel.addArrangedSubview(scroll(targetTable, height: 260, width: sectionBodyWidth))
+
+        let knowledgePanel = NSStackView()
+        knowledgePanel.orientation = .vertical
+        knowledgePanel.spacing = 10
+        knowledgePanel.alignment = .width
+        knowledgePanel.setContentHuggingPriority(.required, for: .vertical)
+        knowledgePanel.addArrangedSubview(alignedButtonRow([
+            actionButton("新增知识点", action: #selector(addKnowledge)),
+            actionButton("删除知识点", action: #selector(deleteKnowledge))
+        ], width: sectionBodyWidth))
+        knowledgePanel.addArrangedSubview(scroll(knowledgeTable, height: 260, width: sectionBodyWidth))
+
+        goals.addArrangedSubview(sectionBox("课程目标设置表（课程目标-题目对应）", targetPanel))
+        goals.addArrangedSubview(sectionBox("知识点设置表（知识点-题目对应）", knowledgePanel))
+        split.addArrangedSubview(goals)
+        return root
+    }
+
+    func scoreEntryView() -> NSView {
+        let root = NSView()
+        let stack = pageStack(
+            in: root,
+            title: "成绩录入",
+            subtitle: "录入学号、姓名、性别、平时成绩和每道题得分；期末成绩、总评成绩和各题型总分会自动计算。"
+        )
+
+        stack.addArrangedSubview(alignedButtonRow([
+            actionButton("新增学生", action: #selector(addStudent)),
+            actionButton("删除学生", action: #selector(deleteStudent)),
+            actionButton("重新计算", action: #selector(recalculateAndReload), tooltip: "刷新期末分、总评分、题型总分和预览统计。"),
+            actionButton("从剪贴板粘贴成绩", action: #selector(pasteStudentsFromClipboard), primary: true, tooltip: "从 Excel 或表格软件复制多行学生成绩后，可直接粘贴。"),
+            actionButton("从 Excel 同步成绩", action: #selector(importFromExcelWorkbook), tooltip: "从已经生成并修改过的 Excel 成绩工作簿读回 App。")
+        ]))
+
+        configureStudentTable()
+        stack.addArrangedSubview(sectionBox("学生成绩表", scroll(studentTable, height: 560, width: sectionBodyWidth)))
+        let hint = NSTextField(wrappingLabelWithString: "序号、期末成绩、总评成绩、各题型总分自动计算；学号、姓名、性别、平时成绩和每道题得分为人工录入列。")
+        hint.font = NSFont.systemFont(ofSize: 12)
+        hint.textColor = .secondaryLabelColor
+        stack.addArrangedSubview(hint)
+        return root
+    }
+
+    func gradeStatisticsView() -> NSView {
+        let root = NSView()
+        let stack = pageStack(
+            in: root,
+            title: "成绩统计报告",
+            subtitle: "查看期末平均分、最高分、最低分、及格率、成绩分布、男女生统计和题型统计，并生成 Excel 成绩统计工作簿。"
+        )
+
+        stack.addArrangedSubview(sectionBox("成绩统计预览", reportPreview(gradeSummaryText, height: 260)))
+        chartPreviewView.heightAnchor.constraint(equalToConstant: 230).isActive = true
+        chartPreviewView.widthAnchor.constraint(equalToConstant: sectionBodyWidth).isActive = true
+        chartPreviewView.wantsLayer = true
+        chartPreviewView.layer?.cornerRadius = 8
+        chartPreviewView.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        chartPreviewView.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.22).cgColor
+        chartPreviewView.layer?.borderWidth = 0.5
+        stack.addArrangedSubview(sectionBox("统计图预览", chartPreviewView))
+        let note = NSTextField(wrappingLabelWithString: "生成的 Excel 工作簿包含成绩录入、数据分析、知识点分析、图表输出和数学原理等工作表。")
+        note.font = NSFont.systemFont(ofSize: 12)
+        note.textColor = .secondaryLabelColor
+        note.alignment = .left
+        note.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(note)
+        stack.addArrangedSubview(alignedButtonRow([
+            actionButton("刷新统计预览", action: #selector(recalculateAndReload)),
+            actionButton("生成 Excel 成绩统计报告", action: #selector(generateGradeStatisticsReport), primary: true)
+        ]))
+        recalculateAndReload()
+        return root
+    }
+
+    func attainmentAnalysisView() -> NSView {
+        let root = NSView()
+        let stack = pageStack(
+            in: root,
+            title: "课程目标达成度分析",
+            subtitle: "按课程目标和知识点题组计算达成情况，并生成 Word 版课程目标达成度分析报告。"
+        )
+
+        stack.addArrangedSubview(sectionBox("课程目标达成预览", reportPreview(attainmentSummaryText, height: 340)))
+        let note = NSTextField(wrappingLabelWithString: "生成 Word 报告前会同步生成同一份 Excel 成绩工作簿，保证课程名称、班级、题型、题目分值、学生得分和课程目标映射来自同一套数据。")
+        note.font = NSFont.systemFont(ofSize: 12)
+        note.textColor = .secondaryLabelColor
+        note.alignment = .left
+        note.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(note)
+        stack.addArrangedSubview(alignedButtonRow([
+            actionButton("刷新达成度预览", action: #selector(recalculateAndReload)),
+            actionButton("生成 Word 课程目标达成度分析报告", action: #selector(generateAttainmentReport), primary: true)
+        ]))
+        recalculateAndReload()
+        return root
+    }
+
+    func configureTable(_ table: NSTableView, columns: [(String, String, CGFloat)]) {
+        table.dataSource = self
+        table.delegate = self
+        applyTableAppearance(table)
+        table.allowsColumnResizing = true
+        for column in table.tableColumns { table.removeTableColumn(column) }
+        for item in columns {
+            let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(item.0))
+            col.title = item.1
+            col.width = item.2
+            table.addTableColumn(col)
+        }
+    }
+
+    func configureStudentTable() {
+        studentTable.abortEditing()
+        studentTable.dataSource = nil
+        studentTable.delegate = nil
+        applyTableAppearance(studentTable)
+        for column in studentTable.tableColumns { studentTable.removeTableColumn(column) }
+        let fixed: [(String, String, CGFloat)] = [
+            ("index", "序号", 58),
+            ("studentId", "学号", 110),
+            ("name", "姓名", 110),
+            ("gender", "性别", 70),
+            ("usual", "平时成绩", 100),
+            ("final", "期末成绩", 100),
+            ("total", "总评成绩", 100)
+        ]
+        for item in fixed {
+            let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(item.0))
+            col.title = item.1
+            col.width = item.2
+            studentTable.addTableColumn(col)
+        }
+        for typeName in questionTypes.map({ $0.name }) {
+            let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("type:\(typeName)"))
+            col.title = "\(typeName)总分"
+            col.width = 95
+            studentTable.addTableColumn(col)
+        }
+        for question in questionScores {
+            let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("q:\(question.qid)"))
+            col.title = "\(question.qid)(\(question.maxScore.clean))"
+            col.width = 76
+            studentTable.addTableColumn(col)
+        }
+        studentTable.dataSource = self
+        studentTable.delegate = self
+    }
+
+    func applyTableAppearance(_ table: NSTableView) {
+        table.rowHeight = 34
+        table.intercellSpacing = NSSize(width: 1, height: 1)
+        table.usesAlternatingRowBackgroundColors = false
+        table.gridStyleMask = [.solidHorizontalGridLineMask, .solidVerticalGridLineMask]
+        table.gridColor = AppTheme.subtleBorder.withAlphaComponent(0.82)
+        table.backgroundColor = .clear
+        table.selectionHighlightStyle = .none
+        table.allowsEmptySelection = true
+        table.allowsMultipleSelection = false
+        table.allowsColumnReordering = false
+        if #available(macOS 11.0, *) {
+            table.style = .inset
+        }
+    }
+
+    func scroll(_ table: NSTableView, height: CGFloat, width: CGFloat? = nil) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.drawsBackground = true
+        scroll.backgroundColor = AppTheme.panelBackground
+        scroll.borderType = .noBorder
+        scroll.contentView.drawsBackground = true
+        scroll.contentView.backgroundColor = AppTheme.panelBackground
+        scroll.autohidesScrollers = false
+        scroll.heightAnchor.constraint(equalToConstant: height).isActive = true
+        if let width {
+            scroll.widthAnchor.constraint(equalToConstant: width).isActive = true
+        }
+        return scroll
+    }
+
+    func rebuildQuestionsAndStudents(resetStudents: Bool) {
+        questionScores = []
+        var q = 1
+        for type in questionTypes {
+            let points = parsePoints(type.points, count: type.count)
+            for score in points {
+                questionScores.append((qid: "Q\(q)", typeName: type.name, maxScore: score))
+                q += 1
+            }
+        }
+        let desiredCount = max(Int(studentCountField.stringValue) ?? 60, 1)
+        if resetStudents || students.isEmpty {
+            students = (0..<desiredCount).map { _ in StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count)) }
+        } else {
+            if students.count < desiredCount {
+                students.append(contentsOf: (students.count..<desiredCount).map { _ in StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count)) })
+            } else if students.count > desiredCount {
+                students = Array(students.prefix(desiredCount))
+            }
+            for i in students.indices {
+                if students[i].scores.count < questionScores.count {
+                    students[i].scores.append(contentsOf: Array(repeating: "", count: questionScores.count - students[i].scores.count))
+                } else if students[i].scores.count > questionScores.count {
+                    students[i].scores = Array(students[i].scores.prefix(questionScores.count))
+                }
+            }
+        }
+    }
+
+    func parsePoints(_ text: String, count: Int) -> [Double] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains(",") || trimmed.contains("，") {
+            let parts = trimmed.replacingOccurrences(of: "，", with: ",").split(separator: ",")
+            let values = parts.compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if values.count == count { return values }
+        }
+        let value = Double(trimmed) ?? 0
+        return Array(repeating: value, count: count)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        if tableView === questionTypeTable { return questionTypes.count }
+        if tableView === knowledgeTable { return knowledgeItems.count }
+        if tableView === targetTable { return targetItems.count }
+        if tableView === studentTable { return students.count }
+        return 0
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let tableColumn else { return nil }
+        let id = tableColumn.identifier.rawValue
+        let cell = NavigableTableTextField()
+        cell.isBordered = false
+        cell.drawsBackground = false
+        cell.backgroundColor = .clear
+        cell.delegate = self
+        cell.navigationDelegate = self
+        cell.font = NSFont.systemFont(ofSize: 13)
+        cell.focusRingType = .default
+        cell.alignment = .left
+        cell.identifier = NSUserInterfaceItemIdentifier("\(ObjectIdentifier(tableView).hashValue)|\(row)|\(id)")
+
+        if tableView === questionTypeTable {
+            guard questionTypes.indices.contains(row) else { return nil }
+            let item = questionTypes[row]
+            styleTableInputCell(cell, editable: true)
+            cell.stringValue = id == "name" ? item.name : id == "count" ? String(item.count) : item.points
+            return paddedCell(cell)
+        }
+        if tableView === knowledgeTable {
+            guard knowledgeItems.indices.contains(row) else { return nil }
+            let item = knowledgeItems[row]
+            styleTableInputCell(cell, editable: true)
+            cell.stringValue = id == "name" ? item.name : item.questionIds
+            return paddedCell(cell)
+        }
+        if tableView === targetTable {
+            guard targetItems.indices.contains(row) else { return nil }
+            let item = targetItems[row]
+            styleTableInputCell(cell, editable: true)
+            cell.stringValue = id == "name" ? item.name : item.questionIds
+            return paddedCell(cell)
+        }
+        if tableView === studentTable {
+            guard students.indices.contains(row) else { return nil }
+            let student = students[row]
+            let editable = isEditableStudentColumn(id)
+            styleTableInputCell(cell, editable: editable)
+            cell.textColor = cell.isEditable ? .controlTextColor : .secondaryLabelColor
+            if !cell.isEditable {
+                cell.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+            }
+            cell.stringValue = studentValue(student, column: id, row: row)
+            return paddedCell(cell)
+        }
+        return nil
+    }
+
+    func paddedCell(_ cell: NSTextField) -> NSView {
+        let wrapper = NSView()
+        wrapper.wantsLayer = true
+        wrapper.layer?.backgroundColor = NSColor.clear.cgColor
+        cell.translatesAutoresizingMaskIntoConstraints = false
+        wrapper.addSubview(cell)
+        NSLayoutConstraint.activate([
+            cell.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 5),
+            cell.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -5),
+            cell.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 4),
+            cell.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -4)
+        ])
+        return wrapper
+    }
+
+    func styleTableInputCell(_ cell: NSTextField, editable: Bool) {
+        cell.isEditable = editable
+        cell.isSelectable = true
+        cell.focusRingType = editable ? .default : .none
+        cell.font = NSFont.systemFont(ofSize: 13)
+        if editable {
+            cell.isBordered = true
+            cell.isBezeled = true
+            cell.bezelStyle = .roundedBezel
+            cell.drawsBackground = true
+            cell.backgroundColor = AppTheme.inputBackground
+            cell.textColor = .controlTextColor
+        } else {
+            cell.isBordered = true
+            cell.isBezeled = true
+            cell.bezelStyle = .roundedBezel
+            cell.drawsBackground = true
+            cell.backgroundColor = AppTheme.calculatedBackground
+            cell.textColor = .secondaryLabelColor
+        }
+    }
+
+    func isEditableStudentColumn(_ id: String) -> Bool {
+        return ["studentId", "name", "gender", "usual"].contains(id) || id.hasPrefix("q:")
+    }
+
+    func studentValue(_ student: StudentRow, column id: String, row: Int) -> String {
+        if id == "index" { return "\(row + 1)" }
+        if id == "studentId" { return student.studentId }
+        if id == "name" { return student.name }
+        if id == "gender" { return student.gender }
+        if id == "usual" { return student.usual }
+        if id == "final" { return finalScore(student).clean }
+        if id == "total" { return totalScore(student).clean }
+        if id.hasPrefix("type:") {
+            return typeScore(student, typeName: String(id.dropFirst(5))).clean
+        }
+        if id.hasPrefix("q:") {
+            let qid = String(id.dropFirst(2))
+            if let idx = questionScores.firstIndex(where: { $0.qid == qid }) {
+                return idx < student.scores.count ? student.scores[idx] : ""
+            }
+        }
+        return ""
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField,
+              let identifier = field.identifier?.rawValue else { return }
+        updateModelFromField(field, identifier: identifier, reloadTables: !isNavigatingTableCell, refresh: !isNavigatingTableCell)
+    }
+
+    @discardableResult
+    func updateModelFromField(_ field: NSTextField, identifier: String, reloadTables: Bool, refresh: Bool) -> Bool {
+        let parts = identifier.split(separator: "|", maxSplits: 2).map(String.init)
+        guard parts.count == 3, let row = Int(parts[1]) else { return false }
+        let col = parts[2]
+        let value = currentText(in: field)
+        var shouldRebuildStudentTable = false
+        var didUpdate = false
+        if identifier.contains("\(ObjectIdentifier(questionTypeTable).hashValue)") && row < questionTypes.count {
+            if col == "name" { questionTypes[row].name = value }
+            if col == "count" { questionTypes[row].count = Int(value) ?? questionTypes[row].count }
+            if col == "points" { questionTypes[row].points = value }
+            shouldRebuildStudentTable = true
+            didUpdate = true
+        } else if identifier.contains("\(ObjectIdentifier(knowledgeTable).hashValue)") && row < knowledgeItems.count {
+            if col == "name" { knowledgeItems[row].name = value }
+            if col == "questionIds" { knowledgeItems[row].questionIds = value }
+            didUpdate = true
+        } else if identifier.contains("\(ObjectIdentifier(targetTable).hashValue)") && row < targetItems.count {
+            if col == "name" { targetItems[row].name = value }
+            if col == "questionIds" { targetItems[row].questionIds = value }
+            didUpdate = true
+        } else if identifier.contains("\(ObjectIdentifier(studentTable).hashValue)") && row < students.count {
+            if col == "studentId" { students[row].studentId = value }
+            else if col == "name" { students[row].name = value }
+            else if col == "gender" { students[row].gender = value }
+            else if col == "usual" { students[row].usual = value }
+            else if col.hasPrefix("q:"),
+                    let idx = questionScores.firstIndex(where: { $0.qid == String(col.dropFirst(2)) }),
+                    idx < students[row].scores.count {
+                students[row].scores[idx] = value
+            }
+            didUpdate = true
+        }
+        if shouldRebuildStudentTable {
+            rebuildQuestionsAndStudents(resetStudents: false)
+            if reloadTables {
+                configureStudentTable()
+                questionTypeTable.reloadData()
+            }
+        }
+        if refresh { recalculateAndReload() }
+        return didUpdate
+    }
+
+    func currentText(in field: NSTextField) -> String {
+        if let editor = field.currentEditor() {
+            return editor.string
+        }
+        return field.stringValue
+    }
+
+    func direction(from commandSelector: Selector) -> TableNavigationDirection? {
+        switch commandSelector {
+        case #selector(NSResponder.moveUp(_:)):
+            return .up
+        case #selector(NSResponder.moveDown(_:)):
+            return .down
+        case #selector(NSResponder.moveLeft(_:)):
+            return .left
+        case #selector(NSResponder.moveRight(_:)):
+            return .right
+        case #selector(NSResponder.insertTab(_:)):
+            return .right
+        case #selector(NSResponder.insertBacktab(_:)):
+            return .left
+        default:
+            return nil
+        }
+    }
+
+    func formTextField(_ field: NavigableFormTextField, move direction: TableNavigationDirection, currentText: String?) -> Bool {
+        guard let index = basicSettingFields.firstIndex(where: { $0 === field }) else { return false }
+        field.stringValue = currentText ?? self.currentText(in: field)
+
+        let targetIndex: Int
+        switch direction {
+        case .up, .left:
+            targetIndex = max(index - 1, 0)
+        case .down, .right:
+            targetIndex = min(index + 1, basicSettingFields.count - 1)
+        }
+
+        guard targetIndex != index else { return true }
+        focusFormField(basicSettingFields[targetIndex])
+        return true
+    }
+
+    func focusFormField(_ field: NavigableFormTextField) {
+        DispatchQueue.main.async {
+            self.window?.makeFirstResponder(field)
+            DispatchQueue.main.async {
+                guard let editor = field.currentEditor() else { return }
+                editor.selectedRange = NSRange(location: (editor.string as NSString).length, length: 0)
+            }
+        }
+    }
+
+    func tableTextField(_ field: NavigableTableTextField, move direction: TableNavigationDirection) -> Bool {
+        guard let identifier = field.identifier?.rawValue,
+              let location = tableLocation(from: identifier) else { return false }
+        guard let target = nextEditableCell(in: location.table, row: location.row, column: location.column, direction: direction) else { return true }
+
+        updateModelFromField(field, identifier: identifier, reloadTables: false, refresh: false)
+        isNavigatingTableCell = true
+        location.table.window?.makeFirstResponder(location.table)
+        DispatchQueue.main.async {
+            self.focusEditableCell(in: location.table, row: target.row, column: target.column)
+        }
+        return true
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        let direction = direction(from: commandSelector)
+        guard let direction else { return false }
+
+        if let field = control as? NavigableFormTextField {
+            return formTextField(field, move: direction, currentText: textView.string)
+        }
+
+        guard let field = control as? NavigableTableTextField else { return false }
+        field.stringValue = textView.string
+        return tableTextField(field, move: direction)
+    }
+
+    func tableLocation(from identifier: String) -> (table: NSTableView, row: Int, column: Int)? {
+        let parts = identifier.split(separator: "|", maxSplits: 2).map(String.init)
+        guard parts.count == 3, let row = Int(parts[1]) else { return nil }
+        guard let table = tableForIdentifierHash(parts[0]),
+              let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == parts[2] }) else { return nil }
+        return (table, row, column)
+    }
+
+    func tableForIdentifierHash(_ hash: String) -> NSTableView? {
+        let tables = [questionTypeTable, knowledgeTable, targetTable, studentTable]
+        return tables.first { "\(ObjectIdentifier($0).hashValue)" == hash }
+    }
+
+    func moveFocus(in table: NSTableView, row: Int, column: Int, direction: TableNavigationDirection) {
+        guard table.numberOfRows > 0, table.numberOfColumns > 0 else { return }
+        guard let target = nextEditableCell(in: table, row: row, column: column, direction: direction) else { return }
+        focusEditableCell(in: table, row: target.row, column: target.column)
+    }
+
+    func focusEditableCell(in table: NSTableView, row nextRow: Int, column nextColumn: Int) {
+        guard nextRow >= 0, nextRow < table.numberOfRows, nextColumn >= 0, nextColumn < table.numberOfColumns else {
+            isNavigatingTableCell = false
+            return
+        }
+
+        table.selectRowIndexes(IndexSet(integer: nextRow), byExtendingSelection: false)
+        table.scrollRowToVisible(nextRow)
+        table.scrollColumnToVisible(nextColumn)
+
+        DispatchQueue.main.async {
+            guard nextRow < table.numberOfRows, nextColumn < table.numberOfColumns else {
+                self.isNavigatingTableCell = false
+                return
+            }
+            table.window?.makeFirstResponder(table)
+            table.editColumn(nextColumn, row: nextRow, with: nil, select: true)
+            DispatchQueue.main.async {
+                guard nextRow < table.numberOfRows, nextColumn < table.numberOfColumns else {
+                    self.isNavigatingTableCell = false
+                    return
+                }
+                if let cellView = table.view(atColumn: nextColumn, row: nextRow, makeIfNecessary: true) {
+                    let targetField = self.firstTextField(in: cellView)
+                    if let targetField {
+                        table.window?.makeFirstResponder(targetField)
+                        targetField.selectText(nil)
+                    }
+                }
+                self.isNavigatingTableCell = false
+            }
+        }
+    }
+
+    func firstTextField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField { return field }
+        for subview in view.subviews {
+            if let field = firstTextField(in: subview) { return field }
+        }
+        return nil
+    }
+
+    func nextEditableCell(in table: NSTableView, row: Int, column: Int, direction: TableNavigationDirection) -> (row: Int, column: Int)? {
+        var nextRow = row
+        var nextColumn = column
+        let maxSteps = max(table.numberOfRows * table.numberOfColumns, 1)
+
+        for _ in 0..<maxSteps {
+            let advanced = advanceCell(in: table, row: &nextRow, column: &nextColumn, direction: direction)
+            guard advanced else { return nil }
+            if isEditableTableCell(table, column: nextColumn) {
+                return (nextRow, nextColumn)
+            }
+        }
+        return nil
+    }
+
+    func advanceCell(in table: NSTableView, row: inout Int, column: inout Int, direction: TableNavigationDirection) -> Bool {
+        switch direction {
+        case .up:
+            guard row > 0 else { return false }
+            row -= 1
+        case .down:
+            guard row < table.numberOfRows - 1 else { return false }
+            row += 1
+        case .left:
+            if column > 0 {
+                column -= 1
+            } else if row > 0 {
+                row -= 1
+                column = table.numberOfColumns - 1
+            } else {
+                return false
+            }
+        case .right:
+            if column < table.numberOfColumns - 1 {
+                column += 1
+            } else if row < table.numberOfRows - 1 {
+                row += 1
+                column = 0
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    func isEditableTableCell(_ table: NSTableView, column: Int) -> Bool {
+        guard column >= 0, column < table.numberOfColumns else { return false }
+        let id = table.tableColumns[column].identifier.rawValue
+        if table === studentTable { return isEditableStudentColumn(id) }
+        return table === questionTypeTable || table === knowledgeTable || table === targetTable
+    }
+
+    func scoreValue(_ text: String) -> Double {
+        return Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    }
+
+    func paperTotalScore() -> Double {
+        questionScores.map { $0.maxScore }.reduce(0, +)
+    }
+
+    func updateQuestionTotalLabel() {
+        let paperTotal = paperTotalScore()
+        let typeParts = questionTypes.map { type -> String in
+            let maxScore = questionScores.filter { $0.typeName == type.name }.map { $0.maxScore }.reduce(0, +)
+            return "\(type.name)：\(type.count)题/\(maxScore.clean)分"
+        }.joined(separator: "    ")
+        questionTotalLabel.stringValue = "题目总数：\(questionScores.count)    试卷总分：\(paperTotal.clean)分    \(typeParts)"
+    }
+
+    func finalScore(_ student: StudentRow) -> Double {
+        student.scores.map(scoreValue).reduce(0, +)
+    }
+
+    func typeScore(_ student: StudentRow, typeName: String) -> Double {
+        var total = 0.0
+        for (idx, q) in questionScores.enumerated() where q.typeName == typeName {
+            if idx < student.scores.count { total += scoreValue(student.scores[idx]) }
+        }
+        return total
+    }
+
+    func totalScore(_ student: StudentRow) -> Double {
+        let usualWeight = Double(usualWeightField.stringValue) ?? 0.3
+        let finalWeight = Double(finalWeightField.stringValue) ?? 0.7
+        return scoreValue(student.usual) * usualWeight + finalScore(student) * finalWeight
+    }
+
+    func validStudents() -> [StudentRow] {
+        students.filter { !$0.studentId.trimmingCharacters(in: .whitespaces).isEmpty || !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    @objc func applyStudentCount() {
+        rebuildQuestionsAndStudents(resetStudents: false)
+        configureStudentTable()
+        studentTable.reloadData()
+        recalculateAndReload()
+    }
+
+    @objc func applyQuestionTypes() {
+        rebuildQuestionsAndStudents(resetStudents: false)
+        configureStudentTable()
+        questionTypeTable.reloadData()
+        studentTable.reloadData()
+        recalculateAndReload()
+    }
+
+    @objc func chooseOutputDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: outputField.stringValue, isDirectory: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            outputField.stringValue = url.path
+        }
+    }
+
+    @objc func addQuestionType() { questionTypes.append(QuestionType(name: "新题型", count: 1, points: "10")); applyQuestionTypes() }
+    @objc func deleteQuestionType() { if questionTypeTable.selectedRow >= 0 { questionTypes.remove(at: questionTypeTable.selectedRow); questionTypeTable.reloadData(); applyQuestionTypes() } }
+    @objc func addKnowledge() { knowledgeItems.append(GroupItem(name: "新知识点", questionIds: "Q1")); knowledgeTable.reloadData() }
+    @objc func deleteKnowledge() { if knowledgeTable.selectedRow >= 0 { knowledgeItems.remove(at: knowledgeTable.selectedRow); knowledgeTable.reloadData() } }
+    @objc func addTarget() { targetItems.append(GroupItem(name: "新课程目标", questionIds: "Q1")); targetTable.reloadData() }
+    @objc func deleteTarget() { if targetTable.selectedRow >= 0 { targetItems.remove(at: targetTable.selectedRow); targetTable.reloadData() } }
+    @objc func addStudent() { students.append(StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count))); studentTable.reloadData() }
+    @objc func deleteStudent() { if studentTable.selectedRow >= 0 { students.remove(at: studentTable.selectedRow); studentTable.reloadData(); recalculateAndReload() } }
+
+    @objc func pasteStudentsFromClipboard() {
+        guard let text = NSPasteboard.general.string(forType: .string) else { return }
+        let rows = parseClipboardRows(text)
+        guard !rows.isEmpty else { return }
+        var parsed: [StudentRow] = []
+        let firstRow = rows[0]
+        let hasHeader = rowLooksLikeHeader(firstRow)
+        let dataRows = hasHeader ? Array(rows.dropFirst()) : rows
+        let mapping = hasHeader
+            ? clipboardColumnMapping(headers: firstRow)
+            : ClipboardColumnMapping.simple(questionCount: questionScores.count, hasLeadingIndex: firstClipboardColumnLooksLikeIndex(firstRow))
+        for parts in dataRows {
+            let row = parseClipboardStudentRow(parts, mapping: mapping)
+            let hasIdentity = !row.studentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if hasIdentity { parsed.append(row) }
+        }
+        if !parsed.isEmpty {
+            students = parsed
+            studentCountField.stringValue = "\(parsed.count)"
+            configureStudentTable()
+            studentTable.reloadData()
+            recalculateAndReload()
+        }
+    }
+
+    @objc func importFromExcelWorkbook() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if #available(macOS 11.0, *) {
+            panel.allowedContentTypes = [UTType(filenameExtension: "xlsx")].compactMap { $0 }
+        } else {
+            panel.allowedFileTypes = ["xlsx"]
+        }
+        panel.directoryURL = URL(fileURLWithPath: outputField.stringValue, isDirectory: true)
+        if panel.runModal() != .OK { return }
+        guard let url = panel.url else { return }
+        do {
+            let imported = try runWorkbookImport(url)
+            applyImportedWorkbook(imported)
+            showAlert("Excel 成绩已同步到 App", "已读取：\n\(url.path)\n\n现在可以在 App 中继续修改，或直接重新生成统计报告和 Word 达成度报告。")
+        } catch {
+            showAlert("Excel 同步失败", "\(error)")
+        }
+    }
+
+    func runWorkbookImport(_ workbookURL: URL) throws -> [String: Any] {
+        if let backendExecutable = findBackendExecutable() {
+            let result = try runBackendExecutable(backendExecutable, arguments: ["import", workbookURL.path], currentDirectory: backendExecutable.deletingLastPathComponent())
+            try validateImportedWorkbookPayload(result)
+            return result
+        }
+        guard let importerURL = findProjectFile("backend_import_workbook.py") else {
+            throw generationError("找不到 backend_import_workbook.py。请使用完整的新版应用包。")
+        }
+        let python = pythonPath(near: importerURL)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = [importerURL.path, workbookURL.path]
+        process.currentDirectoryURL = importerURL.deletingLastPathComponent()
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        process.waitUntilExit()
+        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        guard process.terminationStatus == 0,
+              let jsonData = output.data(using: .utf8),
+              let result = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              result["ok"] as? Bool == true else {
+            throw generationError(output.isEmpty ? "Excel 导入失败，但没有返回错误信息。" : output)
+        }
+        try validateImportedWorkbookPayload(result)
+        return result
+    }
+
+    func applyImportedWorkbook(_ data: [String: Any]) {
+        if let value = data["course_name"] as? String, !value.isEmpty { courseField.stringValue = value }
+        if let value = data["class_name"] as? String, !value.isEmpty { classField.stringValue = value }
+        if let value = data["usual_weight"] as? Double { usualWeightField.stringValue = String(format: "%.2f", value) }
+        if let value = data["final_weight"] as? Double { finalWeightField.stringValue = String(format: "%.2f", value) }
+        if let value = data["student_count"] as? Int { studentCountField.stringValue = "\(value)" }
+
+        if let importedTypes = data["question_types"] as? [[String: Any]], !importedTypes.isEmpty {
+            questionTypes = importedTypes.compactMap { item in
+                guard let name = item["name"] as? String, !name.isEmpty else { return nil }
+                let count = item["count"] as? Int ?? Int(item["count"] as? Double ?? 0)
+                let points = item["points"] as? String ?? "0"
+                return count > 0 ? QuestionType(name: name, count: count, points: points) : nil
+            }
+        }
+        rebuildQuestionsAndStudents(resetStudents: true)
+
+        if let importedKnowledge = data["knowledge_points"] as? [[String: Any]] {
+            knowledgeItems = importedKnowledge.compactMap { item in
+                guard let name = item["name"] as? String, !name.isEmpty else { return nil }
+                return GroupItem(name: name, questionIds: item["question_ids"] as? String ?? "")
+            }
+        }
+        if let importedTargets = data["target_points"] as? [[String: Any]] {
+            targetItems = importedTargets.compactMap { item in
+                guard let name = item["name"] as? String, !name.isEmpty else { return nil }
+                return GroupItem(name: name, questionIds: item["question_ids"] as? String ?? "")
+            }
+        }
+        if let importedStudents = data["students"] as? [[String: Any]], !importedStudents.isEmpty {
+            students = importedStudents.map { item in
+                let rawScores = item["scores"] as? [String] ?? []
+                var scores = Array(repeating: "", count: questionScores.count)
+                for index in 0..<min(scores.count, rawScores.count) { scores[index] = rawScores[index] }
+                return StudentRow(
+                    studentId: item["student_id"] as? String ?? "",
+                    name: item["name"] as? String ?? "",
+                    gender: item["gender"] as? String ?? "",
+                    usual: item["usual"] as? String ?? "",
+                    scores: scores
+                )
+            }
+            studentCountField.stringValue = "\(students.count)"
+        }
+        configureStudentTable()
+        questionTypeTable.reloadData()
+        knowledgeTable.reloadData()
+        targetTable.reloadData()
+        studentTable.reloadData()
+        recalculateAndReload()
+    }
+
+    func parseClipboardRows(_ text: String) -> [[String]] {
+        text
+            .split(whereSeparator: \.isNewline)
+            .map { line in
+                line.split(separator: "\t", omittingEmptySubsequences: false)
+                    .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            }
+            .filter { !$0.allSatisfy { $0.isEmpty } }
+    }
+
+    func normalizedHeader(_ text: String) -> String {
+        text
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "　", with: "")
+            .replacingOccurrences(of: "（", with: "(")
+            .replacingOccurrences(of: "）", with: ")")
+    }
+
+    func rowLooksLikeHeader(_ row: [String]) -> Bool {
+        let normalized = row.map(normalizedHeader)
+        let headerHits = normalized.filter { value in
+            value == "序号" ||
+            value == "编号" ||
+            value.contains("学号") ||
+            value.contains("姓名") ||
+            value.contains("性别") ||
+            value.contains("平时") ||
+            value.contains("期末") ||
+            value.contains("总评") ||
+            questionHeaderIndex(value) != nil
+        }
+        return headerHits.count >= 2
+    }
+
+    func firstClipboardColumnLooksLikeIndex(_ row: [String]) -> Bool {
+        guard row.count >= 5, let first = row.first?.trimmingCharacters(in: .whitespacesAndNewlines), !first.isEmpty else {
+            return false
+        }
+        guard Int(first) != nil else { return false }
+        let second = row.indices.contains(1) ? row[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let fourth = row.indices.contains(3) ? row[3].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        return second.count >= 4 || fourth == "男" || fourth == "女"
+    }
+
+    func clipboardColumnMapping(headers: [String]) -> ClipboardColumnMapping {
+        var mapping = ClipboardColumnMapping(studentId: nil, name: nil, gender: nil, usual: nil, questions: Array(repeating: nil, count: questionScores.count))
+        for (index, rawHeader) in headers.enumerated() {
+            let header = normalizedHeader(rawHeader)
+            if header.isEmpty { continue }
+            if header == "序号" || header == "编号" || header == "index" || header == "no." || header == "no" {
+                continue
+            }
+            if mapping.studentId == nil, header == "学号" || header.contains("学号") || header == "studentid" || header == "id" {
+                mapping.studentId = index
+                continue
+            }
+            if mapping.name == nil, header == "姓名" || header.contains("学生姓名") || header == "name" {
+                mapping.name = index
+                continue
+            }
+            if mapping.gender == nil, header == "性别" || header == "gender" {
+                mapping.gender = index
+                continue
+            }
+            if mapping.usual == nil, header.contains("平时") || header.contains("过程") || header == "usual" {
+                mapping.usual = index
+                continue
+            }
+            if header.contains("期末") || header.contains("总评") || header.contains("总分") || header.contains("平均") || header.contains("得分率") {
+                continue
+            }
+            if let qIndex = questionHeaderIndex(header), qIndex >= 0, qIndex < questionScores.count {
+                mapping.questions[qIndex] = index
+            }
+        }
+        if !mapping.questions.contains(where: { $0 != nil }) {
+            var cursor = max((mapping.usual ?? 3) + 1, 4)
+            for qIndex in 0..<questionScores.count {
+                while cursor < headers.count {
+                    let header = normalizedHeader(headers[cursor])
+                    if header.contains("期末") || header.contains("总评") || header.contains("总分") {
+                        cursor += 1
+                    } else {
+                        break
+                    }
+                }
+                mapping.questions[qIndex] = cursor < headers.count ? cursor : nil
+                cursor += 1
+            }
+        }
+        return mapping
+    }
+
+    func questionHeaderIndex(_ header: String) -> Int? {
+        let cleaned = header
+            .replacingOccurrences(of: "第", with: "")
+            .replacingOccurrences(of: "题", with: "")
+            .replacingOccurrences(of: "得分", with: "")
+            .replacingOccurrences(of: "分", with: "")
+        if cleaned.hasPrefix("q") {
+            let digits = cleaned.dropFirst().prefix { $0.isNumber }
+            if let number = Int(digits), number > 0 { return number - 1 }
+        }
+        if cleaned.hasPrefix("q") == false,
+           let number = Int(cleaned.prefix { $0.isNumber }),
+           number > 0,
+           header.contains("题") {
+            return number - 1
+        }
+        return nil
+    }
+
+    func parseClipboardStudentRow(_ parts: [String], mapping: ClipboardColumnMapping) -> StudentRow {
+        func value(_ index: Int?) -> String {
+            guard let index, index >= 0, index < parts.count else { return "" }
+            return parts[index]
+        }
+        var scores = Array(repeating: "", count: questionScores.count)
+        for qIndex in 0..<questionScores.count {
+            scores[qIndex] = value(mapping.questions[qIndex])
+        }
+        return StudentRow(
+            studentId: value(mapping.studentId),
+            name: value(mapping.name),
+            gender: value(mapping.gender),
+            usual: value(mapping.usual),
+            scores: scores
+        )
+    }
+
+    func appSupportDirectory() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        let directory = base.appendingPathComponent("学生一体化成绩系统", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    func courseIndexURL() -> URL {
+        appSupportDirectory().appendingPathComponent("课程记录索引.json")
+    }
+
+    func loadCourseIndex() {
+        let url = courseIndexURL()
+        guard let data = try? Data(contentsOf: url),
+              let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            recentCourseRecords = []
+            return
+        }
+        recentCourseRecords = items.compactMap(courseRecord(from:))
+        currentCourseRecord = recentCourseRecords.first
+    }
+
+    func saveCourseIndex() {
+        let items = recentCourseRecords.map(courseRecordDictionary)
+        if let data = try? JSONSerialization.data(withJSONObject: items, options: [.prettyPrinted]) {
+            try? data.write(to: courseIndexURL())
+        }
+    }
+
+    func rememberCourseRecord(from result: [String: Any]) {
+        let record = CourseRecord(
+            courseName: courseField.stringValue,
+            className: classField.stringValue,
+            term: termField.stringValue,
+            courseDir: result["course_dir"] as? String ?? "",
+            configPath: result["config_path"] as? String ?? "",
+            xlsxPath: result["xlsx_path"] as? String ?? "",
+            docxPath: result["docx_path"] as? String ?? "",
+            updatedAt: ISO8601DateFormatter().string(from: Date())
+        )
+        guard !record.courseDir.isEmpty else { return }
+        currentCourseRecord = record
+        recentCourseRecords.removeAll { $0.courseDir == record.courseDir }
+        recentCourseRecords.insert(record, at: 0)
+        if recentCourseRecords.count > 20 {
+            recentCourseRecords = Array(recentCourseRecords.prefix(20))
+        }
+        saveCourseIndex()
+        updateCourseArchiveLabel()
+    }
+
+    func courseRecord(from item: [String: Any]) -> CourseRecord? {
+        guard let courseDir = item["course_dir"] as? String, !courseDir.isEmpty else { return nil }
+        return CourseRecord(
+            courseName: item["course_name"] as? String ?? "",
+            className: item["class_name"] as? String ?? "",
+            term: item["term"] as? String ?? "",
+            courseDir: courseDir,
+            configPath: item["config_path"] as? String ?? "",
+            xlsxPath: item["xlsx_path"] as? String ?? "",
+            docxPath: item["docx_path"] as? String ?? "",
+            updatedAt: item["updated_at"] as? String ?? ""
+        )
+    }
+
+    func courseRecordDictionary(_ record: CourseRecord) -> [String: Any] {
+        [
+            "course_name": record.courseName,
+            "class_name": record.className,
+            "term": record.term,
+            "course_dir": record.courseDir,
+            "config_path": record.configPath,
+            "xlsx_path": record.xlsxPath,
+            "docx_path": record.docxPath,
+            "updated_at": record.updatedAt
+        ]
+    }
+
+    func updateCourseArchiveLabel() {
+        if let record = currentCourseRecord, !record.courseDir.isEmpty {
+            courseArchiveLabel.stringValue = """
+当前课程：\(record.courseName.isEmpty ? courseField.stringValue : record.courseName)
+课程文件夹：\(record.courseDir)
+Excel：\(record.xlsxPath.isEmpty ? "尚未生成" : record.xlsxPath)
+Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
+"""
+        } else {
+            courseArchiveLabel.stringValue = "尚未生成课程流程文件。点击“生成 Excel 成绩统计报告”或“生成 Word 课程目标达成度分析报告”后，系统会为当前课程建立独立文件夹并记录在软件中。"
+        }
+    }
+
+    @objc func openCurrentCourseFolder() {
+        guard let record = currentCourseRecord, !record.courseDir.isEmpty else {
+            showAlert("尚未生成课程文件夹", "请先生成 Excel 成绩统计报告或 Word 课程目标达成度分析报告。")
+            return
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: record.courseDir, isDirectory: true))
+    }
+
+    @objc func openRecentCourseConfig() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: outputField.stringValue, isDirectory: true)
+        if #available(macOS 11.0, *) {
+            panel.allowedContentTypes = [UTType.json]
+        } else {
+            panel.allowedFileTypes = ["json"]
+        }
+        panel.message = "选择某门课文件夹中的“课程配置.json”，即可恢复这门课的设置和成绩。"
+        if panel.runModal() != .OK { return }
+        guard let url = panel.url else { return }
+        do {
+            try applyConfigFile(url)
+            showAlert("课程已打开", "已恢复课程配置：\n\(url.path)")
+        } catch {
+            showAlert("打开课程失败", "\(error)")
+        }
+    }
+
+    func applyConfigFile(_ url: URL) throws {
+        let data = try Data(contentsOf: url)
+        guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw generationError("课程配置文件格式不正确。")
+        }
+        applyConfigDictionary(config)
+        let courseDir = url.deletingLastPathComponent().path
+        currentCourseRecord = CourseRecord(
+            courseName: courseField.stringValue,
+            className: classField.stringValue,
+            term: termField.stringValue,
+            courseDir: courseDir,
+            configPath: url.path,
+            xlsxPath: (config["last_xlsx_path"] as? String) ?? "",
+            docxPath: (config["last_docx_path"] as? String) ?? "",
+            updatedAt: ISO8601DateFormatter().string(from: Date())
+        )
+        updateCourseArchiveLabel()
+    }
+
+    func applyConfigDictionary(_ config: [String: Any]) {
+        if let value = config["course_name"] as? String { courseField.stringValue = value }
+        if let value = config["class_name"] as? String { classField.stringValue = value }
+        if let value = config["term"] as? String { termField.stringValue = value }
+        if let value = config["student_count"] as? Int { studentCountField.stringValue = "\(value)" }
+        else if let value = config["student_count"] as? Double { studentCountField.stringValue = "\(Int(value))" }
+        if let value = config["usual_weight"] as? Double { usualWeightField.stringValue = String(format: "%.2f", value) }
+        if let value = config["final_weight"] as? Double { finalWeightField.stringValue = String(format: "%.2f", value) }
+        if let value = config["output_dir"] as? String { outputField.stringValue = value }
+
+        if let items = config["question_types"] as? [[String: Any]], !items.isEmpty {
+            questionTypes = items.compactMap { item in
+                guard let name = item["name"] as? String, !name.isEmpty else { return nil }
+                let count = item["count"] as? Int ?? Int(item["count"] as? Double ?? 0)
+                let points = item["points"] as? String ?? "0"
+                return count > 0 ? QuestionType(name: name, count: count, points: points) : nil
+            }
+        }
+        rebuildQuestionsAndStudents(resetStudents: true)
+
+        if let items = config["knowledge_points"] as? [[String: Any]] {
+            knowledgeItems = items.compactMap { item in
+                guard let name = item["name"] as? String, !name.isEmpty else { return nil }
+                return GroupItem(name: name, questionIds: item["question_ids"] as? String ?? "")
+            }
+        }
+        if let items = config["target_points"] as? [[String: Any]] {
+            targetItems = items.compactMap { item in
+                guard let name = item["name"] as? String, !name.isEmpty else { return nil }
+                return GroupItem(name: name, questionIds: item["question_ids"] as? String ?? "")
+            }
+        }
+        if let items = config["students"] as? [[String: Any]] {
+            students = items.map { item in
+                let rawScores = item["scores"] as? [String] ?? []
+                var scores = Array(repeating: "", count: questionScores.count)
+                for index in 0..<min(scores.count, rawScores.count) { scores[index] = rawScores[index] }
+                return StudentRow(
+                    studentId: item["student_id"] as? String ?? "",
+                    name: item["name"] as? String ?? "",
+                    gender: item["gender"] as? String ?? "",
+                    usual: item["usual"] as? String ?? "",
+                    scores: scores
+                )
+            }
+            studentCountField.stringValue = "\(students.count)"
+        }
+        configureStudentTable()
+        questionTypeTable.reloadData()
+        knowledgeTable.reloadData()
+        targetTable.reloadData()
+        studentTable.reloadData()
+        recalculateAndReload()
+    }
+
+    @objc func recalculateAndReload() {
+        studentTable.reloadData()
+        updateQuestionTotalLabel()
+        let valid = validStudents()
+        let finals = valid.map(finalScore)
+        let paperTotal = paperTotalScore()
+        gradeSummaryText.string = gradeStatisticsSummary(valid: valid, finals: finals, paperTotal: paperTotal)
+        attainmentSummaryText.string = attainmentSummary(valid: valid, paperTotal: paperTotal)
+        updateChartPreview(valid: valid, finals: finals)
+    }
+
+    func updateChartPreview(valid: [StudentRow], finals: [Double]) {
+        chartPreviewView.series = []
+        if finals.isEmpty {
+            chartPreviewView.normalDistribution = nil
+            return
+        }
+        chartPreviewView.normalDistribution = NormalDistributionPreview(
+            scores: finals,
+            mean: average(finals),
+            standardDeviation: standardDeviation(finals),
+            paperTotal: max(paperTotalScore(), finals.max() ?? 100, 100)
+        )
+    }
+
+    func gradeStatisticsSummary(valid: [StudentRow], finals: [Double], paperTotal: Double) -> String {
+        let avg = average(finals)
+        let maxScore = finals.max() ?? 0
+        let minScore = finals.min() ?? 0
+        let passCount = finals.filter { $0 >= 60 }.count
+        return """
+课程：\(courseField.stringValue)
+班级：\(classField.stringValue)    学期：\(termField.stringValue)
+题目数量：\(questionScores.count)    试卷满分：\(paperTotal.clean)    已录入学生：\(valid.count)
+期末平均分：\(avg.clean)    最高分：\(maxScore.clean)    最低分：\(minScore.clean)
+及格人数：\(passCount)    及格率：\(percentage(passCount, valid.count))
+
+成绩分布：
+\(distributionSummary(finals))
+
+男女生成绩统计：
+\(genderSummary(valid))
+
+题型统计：
+\(typeSummary(valid))
+"""
+    }
+
+    func attainmentSummary(valid: [StudentRow], paperTotal: Double) -> String {
+        let usualAvg = average(valid.map { scoreValue($0.usual) })
+        let targetLines = targetItems.isEmpty ? "尚未设置课程目标。" : targetItems.map { item -> String in
+            let maxScore = groupMaxScore(item.questionIds)
+            let avgScore = average(valid.map { groupScore($0, questionIds: item.questionIds) })
+            let rate = maxScore > 0 ? "\(String(format: "%.1f", avgScore / maxScore * 100))%" : "0%"
+            return "\(item.name)：\(item.questionIds)；题组满分 \(maxScore.clean)，平均得分 \(avgScore.clean)，得分率 \(rate)"
+        }.joined(separator: "\n")
+        let knowledgeLines = knowledgeItems.isEmpty ? "尚未设置知识点。" : knowledgeItems.map { item -> String in
+            let maxScore = groupMaxScore(item.questionIds)
+            let avgScore = average(valid.map { groupScore($0, questionIds: item.questionIds) })
+            let rate = maxScore > 0 ? "\(String(format: "%.1f", avgScore / maxScore * 100))%" : "0%"
+            return "\(item.name)：\(item.questionIds)；得分率 \(rate)"
+        }.joined(separator: "\n")
+        return """
+课程：\(courseField.stringValue)
+班级：\(classField.stringValue)    学期：\(termField.stringValue)
+已录入学生：\(valid.count)    试卷满分：\(paperTotal.clean)
+平时分权重：\(usualWeightField.stringValue)    期末权重：\(finalWeightField.stringValue)    平时分均值：\(usualAvg.clean)
+
+课程目标达成统计：
+\(targetLines)
+
+知识点达成统计：
+\(knowledgeLines)
+"""
+    }
+
+    func distributionSummary(_ finals: [Double]) -> String {
+        distributionBands(finals).map { "\($0.label)：\($0.count)人（\(percentage($0.count, finals.count))）" }.joined(separator: "    ")
+    }
+
+    func distributionBands(_ finals: [Double]) -> [(label: String, count: Int)] {
+        [
+            ("0-59", finals.filter { $0 < 60 }.count),
+            ("60-69", finals.filter { $0 >= 60 && $0 < 70 }.count),
+            ("70-79", finals.filter { $0 >= 70 && $0 < 80 }.count),
+            ("80-89", finals.filter { $0 >= 80 && $0 < 90 }.count),
+            ("90及以上", finals.filter { $0 >= 90 }.count)
+        ]
+    }
+
+    func genderSummary(_ valid: [StudentRow]) -> String {
+        let male = valid.filter { $0.gender.contains("男") }
+        let female = valid.filter { $0.gender.contains("女") }
+        let maleAvg = average(male.map(finalScore))
+        let femaleAvg = average(female.map(finalScore))
+        let totalAvg = average(valid.map(finalScore))
+        return "总体：\(totalAvg.clean)    男生：\(maleAvg.clean)（\(male.count)人）    女生：\(femaleAvg.clean)（\(female.count)人）"
+    }
+
+    func typeSummary(_ valid: [StudentRow]) -> String {
+        if questionTypes.isEmpty { return "尚未设置题型。" }
+        return questionTypes.map { type -> String in
+            let maxScore = questionScores.filter { $0.typeName == type.name }.map { $0.maxScore }.reduce(0, +)
+            let avgScore = average(valid.map { typeScore($0, typeName: type.name) })
+            let rate = maxScore > 0 ? "\(String(format: "%.1f", avgScore / maxScore * 100))%" : "0%"
+            return "\(type.name)：满分 \(maxScore.clean)，平均得分 \(avgScore.clean)，得分率 \(rate)"
+        }.joined(separator: "\n")
+    }
+
+    func average(_ values: [Double]) -> Double {
+        return values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
+    }
+
+    func standardDeviation(_ values: [Double]) -> Double {
+        if values.count < 2 { return 0 }
+        let mean = average(values)
+        let variance = values.map { pow($0 - mean, 2) }.reduce(0, +) / Double(values.count - 1)
+        return sqrt(variance)
+    }
+
+    func percentage(_ numerator: Int, _ denominator: Int) -> String {
+        return denominator == 0 ? "0%" : String(format: "%.1f%%", Double(numerator) / Double(denominator) * 100)
+    }
+
+    func expandedQuestionIds(from text: String) -> [String] {
+        let separators = CharacterSet(charactersIn: ",，、;； ")
+        let tokens = text.components(separatedBy: separators).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        var ids: [String] = []
+        for token in tokens {
+            let rangeToken = token.replacingOccurrences(of: "－", with: "-").replacingOccurrences(of: "—", with: "-").replacingOccurrences(of: "~", with: "-")
+            let parts = rangeToken.split(separator: "-", omittingEmptySubsequences: true).map(String.init)
+            if parts.count == 2, let start = questionNumber(parts[0]), let end = questionNumber(parts[1]), start <= end {
+                ids.append(contentsOf: (start...end).map { "Q\($0)" })
+            } else if let number = questionNumber(token) {
+                ids.append("Q\(number)")
+            }
+        }
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }
+    }
+
+    func questionNumber(_ token: String) -> Int? {
+        let upper = token.uppercased()
+        let cleaned = upper.replacingOccurrences(of: "Q", with: "").replacingOccurrences(of: "第", with: "").replacingOccurrences(of: "题", with: "")
+        return Int(cleaned.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    func groupMaxScore(_ questionIds: String) -> Double {
+        let ids = Set(expandedQuestionIds(from: questionIds))
+        return questionScores.filter { ids.contains($0.qid) }.map { $0.maxScore }.reduce(0, +)
+    }
+
+    func groupScore(_ student: StudentRow, questionIds: String) -> Double {
+        let ids = Set(expandedQuestionIds(from: questionIds))
+        var total = 0.0
+        for (idx, question) in questionScores.enumerated() where ids.contains(question.qid) {
+            if idx < student.scores.count { total += scoreValue(student.scores[idx]) }
+        }
+        return total
+    }
+
+    @objc func generateGradeStatisticsReport() {
+        generateReportProducts(focus: "xlsx")
+    }
+
+    @objc func generateAttainmentReport() {
+        generateReportProducts(focus: "docx")
+    }
+
+    func generateReportProducts(focus: String) {
+        do {
+            recalculateAndReload()
+            let result = try runBackendGeneration()
+            rememberCourseRecord(from: result)
+            let xlsx = result["xlsx_path"] as? String ?? ""
+            let docx = result["docx_path"] as? String ?? ""
+            if focus == "xlsx" {
+                showAlert("Excel 成绩统计报告生成成功", "Excel 文件：\n\(xlsx)\n\n已同步生成 Word 达成度报告：\n\(docx)")
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: xlsx)])
+            } else {
+                showAlert("Word 课程目标达成度分析报告生成成功", "Word 报告：\n\(docx)\n\n已同步生成 Excel 成绩工作簿：\n\(xlsx)")
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: docx)])
+            }
+        } catch {
+            showAlert("生成失败", "\(error)")
+        }
+    }
+
+    func runBackendGeneration() throws -> [String: Any] {
+        let config = buildConfig()
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let configURL = tempDir.appendingPathComponent("grade_config_\(UUID().uuidString).json")
+        let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted])
+        try data.write(to: configURL)
+        if let backendExecutable = findBackendExecutable() {
+            return try runBackendExecutable(backendExecutable, arguments: ["generate", configURL.path], currentDirectory: backendExecutable.deletingLastPathComponent())
+        }
+        guard let backendURL = findProjectFile("backend_generate.py") else {
+            throw generationError("找不到 backend_generate.py。请把应用放在完整项目文件夹内运行。")
+        }
+        let python = pythonPath(near: backendURL)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = [backendURL.path, configURL.path]
+        process.currentDirectoryURL = backendURL.deletingLastPathComponent()
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        process.waitUntilExit()
+        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        guard process.terminationStatus == 0,
+              let jsonData = output.data(using: .utf8),
+              let result = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              result["ok"] as? Bool == true else {
+            throw generationError(output.isEmpty ? "后端生成失败，但没有返回错误信息。" : output)
+        }
+        return result
+    }
+
+    func runBackendExecutable(_ executableURL: URL, arguments: [String], currentDirectory: URL) throws -> [String: Any] {
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = arguments
+        process.currentDirectoryURL = currentDirectory
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        process.waitUntilExit()
+        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        guard process.terminationStatus == 0,
+              let jsonData = output.data(using: .utf8),
+              let result = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              result["ok"] as? Bool == true else {
+            throw generationError(output.isEmpty ? "后端执行失败，但没有返回错误信息。" : output)
+        }
+        return result
+    }
+
+    func validateImportedWorkbookPayload(_ data: [String: Any]) throws {
+        guard let importedTypes = data["question_types"] as? [[String: Any]], !importedTypes.isEmpty else {
+            throw generationError("Excel 同步已停止：未能识别题型设置。为保护当前成绩数据，App 不会覆盖现有内容。")
+        }
+        var questionCount = 0
+        for item in importedTypes {
+            guard let name = item["name"] as? String, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw generationError("Excel 同步已停止：题型名称为空。为保护当前成绩数据，App 不会覆盖现有内容。")
+            }
+            let count = item["count"] as? Int ?? Int(item["count"] as? Double ?? 0)
+            if count <= 0 {
+                throw generationError("Excel 同步已停止：题型“\(name)”的题目数量无效。为保护当前成绩数据，App 不会覆盖现有内容。")
+            }
+            questionCount += count
+        }
+        guard questionCount > 0 else {
+            throw generationError("Excel 同步已停止：未能识别任何题目。为保护当前成绩数据，App 不会覆盖现有内容。")
+        }
+
+        if let importedStudents = data["students"] as? [[String: Any]] {
+            var seenIds = Set<String>()
+            var duplicateIds: [String] = []
+            for (index, item) in importedStudents.enumerated() {
+                let studentId = (item["student_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = (item["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let scores = item["scores"] as? [String] ?? []
+                if studentId.isEmpty && name.isEmpty && scores.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                    throw generationError("Excel 同步已停止：第 \(index + 1) 条学生记录有成绩但缺少学号和姓名。为保护当前成绩数据，App 不会覆盖现有内容。")
+                }
+                if !studentId.isEmpty && !seenIds.insert(studentId).inserted {
+                    duplicateIds.append(studentId)
+                }
+                if scores.count != questionCount {
+                    throw generationError("Excel 同步已停止：学生“\(name.isEmpty ? studentId : name)”的题目成绩数量与题目设置不一致。为保护当前成绩数据，App 不会覆盖现有内容。")
+                }
+            }
+            if !duplicateIds.isEmpty {
+                throw generationError("Excel 同步已停止：发现重复学号 \(duplicateIds.joined(separator: "、"))。请先在 Excel 中确认学生行，再重新同步。")
+            }
+        }
+    }
+
+    func findBackendExecutable() -> URL? {
+        var candidates: [URL] = []
+        if let resourceURL = Bundle.main.resourceURL {
+            candidates.append(resourceURL.appendingPathComponent("backend_runtime/backend_cli/backend_cli"))
+            candidates.append(resourceURL.appendingPathComponent("backend_cli"))
+        }
+        if let direct = findProjectFile("backend_cli") {
+            candidates.append(direct)
+        }
+        for candidate in candidates {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+               !isDirectory.boolValue,
+               FileManager.default.isExecutableFile(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    func findProjectFile(_ filename: String) -> URL? {
+        var starts: [URL] = [
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
+            Bundle.main.bundleURL
+        ]
+        if let resourceURL = Bundle.main.resourceURL { starts.append(resourceURL) }
+        if let executableURL = Bundle.main.executableURL { starts.append(executableURL.deletingLastPathComponent()) }
+        for start in starts {
+            var current = start
+            for _ in 0..<10 {
+                let candidate = current.appendingPathComponent(filename)
+                if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+                let parent = current.deletingLastPathComponent()
+                if parent.path == current.path { break }
+                current = parent
+            }
+        }
+        return nil
+    }
+
+    func pythonPath(near backendURL: URL) -> String {
+        var current = backendURL.deletingLastPathComponent()
+        for _ in 0..<10 {
+            let venv = current.appendingPathComponent(".venv/bin/python").path
+            if FileManager.default.isExecutableFile(atPath: venv) { return venv }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { break }
+            current = parent
+        }
+        return "/usr/bin/python3"
+    }
+
+    func generationError(_ message: String) -> NSError {
+        return NSError(domain: "GradeAppGeneration", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    func buildConfig() -> [String: Any] {
+        [
+            "course_name": courseField.stringValue,
+            "class_name": classField.stringValue,
+            "term": termField.stringValue,
+            "student_count": Int(studentCountField.stringValue) ?? students.count,
+            "usual_weight": Double(usualWeightField.stringValue) ?? 0.3,
+            "final_weight": Double(finalWeightField.stringValue) ?? 0.7,
+            "output_dir": outputField.stringValue,
+            "question_types": questionTypes.map { ["name": $0.name, "count": $0.count, "points": $0.points] },
+            "knowledge_points": knowledgeItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
+            "target_points": targetItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
+            "students": validStudents().map { ["student_id": $0.studentId, "name": $0.name, "gender": $0.gender, "usual": $0.usual, "scores": $0.scores] }
+        ]
+    }
+
+    func showAlert(_ title: String, _ message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "确定")
+        alert.runModal()
+    }
+}
+
+extension MainWindowController: NSTextFieldDelegate {}
+
+extension Double {
+    var clean: String {
+        if !isFinite { return "" }
+        if abs(self - rounded()) < 0.000001 { return "\(Int(rounded()))" }
+        return String(format: "%.2f", self)
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var controller: MainWindowController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        let windowController = MainWindowController()
+        controller = windowController
+        windowController.showWindow(nil)
+        windowController.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        return true
+    }
+}
+
+#if TEST_NAVIGATION
+func runNavigationSelfTest() -> Int {
+    let controller = MainWindowController()
+    controller.window?.makeKeyAndOrderFront(nil)
+    controller.configureStudentTable()
+    guard let indexColumn = controller.studentTable.tableColumns.firstIndex(where: { $0.identifier.rawValue == "index" }),
+          let studentIdColumn = controller.studentTable.tableColumns.firstIndex(where: { $0.identifier.rawValue == "studentId" }),
+          let usualColumn = controller.studentTable.tableColumns.firstIndex(where: { $0.identifier.rawValue == "usual" }),
+          let q1Column = controller.studentTable.tableColumns.firstIndex(where: { $0.identifier.rawValue == "q:Q1" }) else {
+        print("navigation-test: missing expected columns")
+        return 1
+    }
+
+    guard let firstEditable = controller.nextEditableCell(in: controller.studentTable, row: 0, column: indexColumn, direction: .right),
+          firstEditable.row == 0,
+          firstEditable.column == studentIdColumn else {
+        print("navigation-test: moveRight from index did not reach studentId")
+        return 1
+    }
+
+    guard let next = controller.nextEditableCell(in: controller.studentTable, row: 0, column: usualColumn, direction: .right),
+          next.row == 0,
+          next.column == q1Column else {
+        print("navigation-test: moveRight from usual did not skip calculated columns")
+        return 1
+    }
+
+    let field = NavigableTableTextField()
+    field.identifier = NSUserInterfaceItemIdentifier("\(ObjectIdentifier(controller.studentTable).hashValue)|0|usual")
+    let editor = NSTextView()
+    editor.string = "87"
+    let handled = controller.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveRight(_:)))
+    guard handled, controller.students[0].usual == "87" else {
+        print("navigation-test: doCommandBy did not save current text")
+        return 1
+    }
+
+    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    guard !controller.isNavigatingTableCell else {
+        print("navigation-test: navigation flag was not released")
+        return 1
+    }
+
+    let formEditor = NSTextView()
+    formEditor.string = "测试课程"
+    let formHandled = controller.control(controller.courseField, textView: formEditor, doCommandBy: #selector(NSResponder.moveDown(_:)))
+    guard formHandled, controller.courseField.stringValue == "测试课程" else {
+        print("navigation-test: basic settings navigation did not save current text")
+        return 1
+    }
+
+    print("navigation-test: ok")
+    return 0
+}
+#endif
+
+let app = NSApplication.shared
+#if TEST_NAVIGATION
+exit(Int32(runNavigationSelfTest()))
+#else
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()
+#endif
