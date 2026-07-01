@@ -136,6 +136,10 @@ AppKit 的 `NSStackView` 如果没有明确宽度和左对齐约束，控件会�
 
 用户实际录入成绩时，不应要求先生成 Excel 或 Word 才保存。正式课程文件夹适合归档和共享，但日常输入需要本地自动草稿：macOS 写入 `~/Library/Application Support/学生一体化成绩系统/自动保存草稿.json`，Windows 写入 `%APPDATA%\学生一体化成绩系统\自动保存草稿.json`。自动保存应覆盖基本设置、题型、知识点、课程目标、学生信息、粘贴成绩、Excel 导入和表格单元格编辑；退出前要结束当前 field editor 并强制写一次。草稿保存应保留半输入学生行，正式 Excel/Word 生成仍只使用有效学生行。
 
+### 多科目处理不能共用单一草稿
+
+用户需要在多门课之间随时切换录入时，单个 `自动保存草稿.json` 会互相覆盖。正确结构是一个科目草稿索引加每科目一个草稿文件：macOS 使用 `Application Support/学生一体化成绩系统/科目草稿索引.json` 和 `科目草稿/`，Windows 使用 `%APPDATA%` 下同名结构。UI 顶部应常驻“当前科目”选择栏，提供新建科目、保存当前科目和科目下拉切换；切换前必须结束当前编辑器并保存当前科目，切换后恢复该科目的基本设置、题型、知识点、课程目标和学生成绩。旧单一草稿需要迁移为默认科目，避免升级后用户已有录入丢失。
+
 ### Windows 分享包要明确区分构建包和最终安装包
 
 在 macOS 上不能可靠地直接生成 Windows 11 的 `.exe` 或 Inno Setup 安装包。Mac 端可交付的是“Windows11 打包版”完整构建包，里面包含 `windows_app.py`、后端脚本、`scripts\build_windows_exe.bat`、`scripts\windows_installer.iss`、说明文档和 Windows 图标，但必须排除 macOS `.venv`、build 缓存和 macOS release 产物。验收时先在 Mac 上运行 `windows_app.py --self-test` 和解压包自检，真正的 `学生一体化成绩系统_Setup.exe` 必须在 Windows 11 电脑上运行打包脚本生成；如果安装了 Inno Setup 才会生成安装器，否则至少生成便携 zip。

@@ -55,6 +55,13 @@ class CourseRecord:
     updated_at: str
 
 
+@dataclass
+class SubjectDraftRecord:
+    id: str
+    name: str
+    updated_at: str
+
+
 def default_output_dir() -> Path:
     return Path.home() / "Documents" / "学生课业成绩分析输出"
 
@@ -315,6 +322,9 @@ class GradeWindowsApp(tk.Tk):
         self.students: list[StudentRow] = []
         self.current_course_record: CourseRecord | None = None
         self.recent_course_records: list[CourseRecord] = []
+        self.subject_drafts: list[SubjectDraftRecord] = []
+        self.current_subject_id = "default"
+        self.updating_subject_combo = False
         self.autosave_job: str | None = None
         self.restoring_autosave = False
 
@@ -326,6 +336,7 @@ class GradeWindowsApp(tk.Tk):
         self.final_weight_var = tk.StringVar(value="0.70")
         self.output_dir_var = tk.StringVar(value=str(default_output_dir()))
         self.course_archive_var = tk.StringVar(value="尚未生成课程流程文件。")
+        self.subject_var = tk.StringVar(value="未命名科目")
 
         self.basic_entries: list[ttk.Entry] = []
         self.autosave_variables = [
@@ -343,7 +354,9 @@ class GradeWindowsApp(tk.Tk):
         self._configure_style()
         self._build_ui()
         self.load_course_index()
+        self.load_subject_index()
         self.restore_autosaved_draft()
+        self.update_subject_combo()
         self.update_course_archive_text()
         self.reload_question_goal_tables()
         self.recalculate_and_reload()
@@ -363,8 +376,18 @@ class GradeWindowsApp(tk.Tk):
         style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 10, "bold"))
 
     def _build_ui(self) -> None:
+        switcher = ttk.Frame(self, padding=(14, 12, 14, 0))
+        switcher.pack(fill=tk.X)
+        ttk.Label(switcher, text="当前科目").pack(side=tk.LEFT, padx=(0, 8))
+        self.subject_combo = ttk.Combobox(switcher, textvariable=self.subject_var, state="readonly", width=42)
+        self.subject_combo.pack(side=tk.LEFT, padx=(0, 8))
+        self.subject_combo.bind("<<ComboboxSelected>>", self.on_subject_selected)
+        ttk.Button(switcher, text="新建科目", command=self.create_new_subject, style="Primary.TButton").pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(switcher, text="保存当前科目", command=self.save_current_subject_now).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(switcher, text="切换科目前会自动保存当前科目。", foreground="#666666").pack(side=tk.LEFT)
+
         notebook = ttk.Notebook(self)
-        notebook.pack(fill=tk.BOTH, expand=True, padx=14, pady=14)
+        notebook.pack(fill=tk.BOTH, expand=True, padx=14, pady=(8, 14))
         notebook.add(self._basic_settings_tab(notebook), text="1. 基本设置")
         notebook.add(self._question_goal_tab(notebook), text="2. 题型与目标")
         notebook.add(self._score_entry_tab(notebook), text="3. 成绩录入")
@@ -908,8 +931,16 @@ class GradeWindowsApp(tk.Tk):
     def course_index_path(self) -> Path:
         return app_support_dir() / "课程记录索引.json"
 
-    def autosave_draft_path(self) -> Path:
-        return app_support_dir() / "自动保存草稿.json"
+    def subject_index_path(self) -> Path:
+        return app_support_dir() / "科目草稿索引.json"
+
+    def subject_draft_dir(self) -> Path:
+        path = app_support_dir() / "科目草稿"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def autosave_draft_path(self, subject_id: str | None = None) -> Path:
+        return self.subject_draft_dir() / f"{self.sanitized_subject_id(subject_id or self.current_subject_id)}.json"
 
     def schedule_autosave(self) -> None:
         if self.restoring_autosave:
@@ -922,11 +953,19 @@ class GradeWindowsApp(tk.Tk):
         self.autosave_job = None
         config = self._build_config(include_blank_students=True)
         config["autosaved_at"] = datetime.now().isoformat(timespec="seconds")
+        config["subject_id"] = self.current_subject_id
         temp_path = self.autosave_draft_path().with_suffix(".tmp")
         temp_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
         temp_path.replace(self.autosave_draft_path())
+        self.upsert_subject_draft(self.current_subject_id, self.subject_display_name(config), str(config["autosaved_at"]))
+        self.save_subject_index()
+        self.update_subject_combo()
 
     def restore_autosaved_draft(self) -> None:
+        if not self.subject_drafts:
+            self.migrate_legacy_autosave_if_needed()
+        if self.current_subject_id == "default" and self.subject_drafts:
+            self.current_subject_id = self.subject_drafts[0].id
         path = self.autosave_draft_path()
         if not path.exists():
             return
@@ -937,6 +976,142 @@ class GradeWindowsApp(tk.Tk):
         self.restoring_autosave = True
         try:
             self.apply_config_dict(config, autosave_after_apply=False)
+        finally:
+            self.restoring_autosave = False
+
+    def legacy_autosave_draft_path(self) -> Path:
+        return app_support_dir() / "自动保存草稿.json"
+
+    def load_subject_index(self) -> None:
+        path = self.subject_index_path()
+        if not path.exists():
+            self.subject_drafts = []
+            return
+        try:
+            items = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            self.subject_drafts = []
+            return
+        self.subject_drafts = [
+            SubjectDraftRecord(str(item.get("id") or ""), str(item.get("name") or "未命名科目"), str(item.get("updated_at") or ""))
+            for item in items
+            if item.get("id")
+        ]
+
+    def save_subject_index(self) -> None:
+        data = [{"id": item.id, "name": item.name, "updated_at": item.updated_at} for item in self.subject_drafts]
+        temp_path = self.subject_index_path().with_suffix(".tmp")
+        temp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        temp_path.replace(self.subject_index_path())
+
+    def upsert_subject_draft(self, subject_id: str, name: str, updated_at: str) -> None:
+        record = SubjectDraftRecord(subject_id, name or "未命名科目", updated_at)
+        self.subject_drafts = [item for item in self.subject_drafts if item.id != subject_id]
+        self.subject_drafts.insert(0, record)
+
+    def update_subject_combo(self) -> None:
+        if not hasattr(self, "subject_combo"):
+            return
+        self.updating_subject_combo = True
+        values = [item.name for item in self.subject_drafts] or ["未命名科目"]
+        self.subject_combo.configure(values=values)
+        selected = next((item.name for item in self.subject_drafts if item.id == self.current_subject_id), values[0])
+        self.subject_var.set(selected)
+        self.updating_subject_combo = False
+
+    def subject_display_name(self, config: dict | None = None) -> str:
+        course = str((config or {}).get("course_name") or self.course_var.get()).strip()
+        klass = str((config or {}).get("class_name") or self.class_var.get()).strip()
+        term = str((config or {}).get("term") or self.term_var.get()).strip()
+        parts = [value for value in [course, klass, term] if value]
+        return " - ".join(parts) if parts else "未命名科目"
+
+    def sanitized_subject_id(self, subject_id: str) -> str:
+        value = re.sub(r"[^A-Za-z0-9_-]+", "_", subject_id).strip("_")
+        return value or "default"
+
+    def migrate_legacy_autosave_if_needed(self) -> None:
+        legacy = self.legacy_autosave_draft_path()
+        target = self.autosave_draft_path("default")
+        if not legacy.exists() or target.exists():
+            return
+        try:
+            config = json.loads(legacy.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        config["subject_id"] = "default"
+        target.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.upsert_subject_draft("default", self.subject_display_name(config), str(config.get("autosaved_at") or ""))
+        self.save_subject_index()
+
+    def on_subject_selected(self, _event=None) -> None:
+        if self.updating_subject_combo:
+            return
+        index = self.subject_combo.current()
+        if not (0 <= index < len(self.subject_drafts)):
+            return
+        selected_id = self.subject_drafts[index].id
+        if selected_id == self.current_subject_id:
+            return
+        self.save_autosaved_draft()
+        self.load_subject_draft(selected_id)
+
+    def save_current_subject_now(self) -> None:
+        self.save_autosaved_draft()
+        messagebox.showinfo("当前科目已保存", f"已保存：{self.subject_display_name()}")
+
+    def create_new_subject(self) -> None:
+        self.save_autosaved_draft()
+        self.current_subject_id = f"subject-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+        self.reset_for_new_subject()
+        self.save_autosaved_draft()
+        self.update_subject_combo()
+
+    def load_subject_draft(self, subject_id: str) -> None:
+        self.current_subject_id = subject_id
+        path = self.autosave_draft_path(subject_id)
+        if not path.exists():
+            self.reset_for_new_subject()
+            self.save_autosaved_draft()
+            return
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        self.restoring_autosave = True
+        try:
+            self.apply_config_dict(config, autosave_after_apply=False)
+        finally:
+            self.restoring_autosave = False
+        self.current_course_record = None
+        self.update_course_archive_text()
+        self.update_subject_combo()
+
+    def reset_for_new_subject(self) -> None:
+        self.restoring_autosave = True
+        try:
+            self.course_var.set("新科目")
+            self.class_var.set("")
+            self.term_var.set("")
+            self.student_count_var.set("60")
+            self.usual_weight_var.set("0.30")
+            self.final_weight_var.set("0.70")
+            self.output_dir_var.set(str(default_output_dir()))
+            self.question_types = [
+                QuestionType("选择题", 10, "2"),
+                QuestionType("填空题", 5, "4"),
+                QuestionType("计算题", 4, "10"),
+                QuestionType("证明题", 2, "10"),
+            ]
+            self.knowledge_items = []
+            self.target_items = []
+            self.students = []
+            self.current_course_record = None
+            self.rebuild_questions_and_students(reset_students=True)
+            self.reload_question_goal_tables()
+            self.configure_student_table()
+            self.recalculate_and_reload()
+            self.update_course_archive_text()
         finally:
             self.restoring_autosave = False
 

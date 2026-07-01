@@ -53,6 +53,12 @@ struct CourseRecord {
     let updatedAt: String
 }
 
+struct SubjectDraftRecord {
+    let id: String
+    let name: String
+    let updatedAt: String
+}
+
 struct ClipboardColumnMapping {
     var studentId: Int?
     var name: Int?
@@ -390,9 +396,13 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     var questionScores: [(qid: String, typeName: String, maxScore: Double)] = []
     var currentCourseRecord: CourseRecord?
     var recentCourseRecords: [CourseRecord] = []
+    var subjectDrafts: [SubjectDraftRecord] = []
+    var currentSubjectID = "default"
+    var isUpdatingSubjectPopup = false
     var autosaveWorkItem: DispatchWorkItem?
     var isRestoringAutosave = false
 
+    let subjectPopup = NSPopUpButton()
     let questionTypeTable = NSTableView()
     let knowledgeTable = NSTableView()
     let targetTable = NSTableView()
@@ -419,21 +429,32 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         rebuildQuestionsAndStudents(resetStudents: true)
         buildUI()
         loadCourseIndex()
+        loadSubjectIndex()
         restoreAutosavedDraft()
+        updateSubjectPopup()
         updateCourseArchiveLabel()
     }
 
     func buildUI() {
         guard let content = window?.contentView else { return }
         configureBasicSettingFields()
+        let rootStack = NSStackView()
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        rootStack.orientation = .vertical
+        rootStack.spacing = 10
+        rootStack.alignment = .width
+        content.addSubview(rootStack)
+
+        rootStack.addArrangedSubview(subjectSwitcherView())
+
         let tabs = NSTabView()
         tabs.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(tabs)
+        rootStack.addArrangedSubview(tabs)
         NSLayoutConstraint.activate([
-            tabs.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            tabs.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            tabs.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
-            tabs.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14)
+            rootStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            rootStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            rootStack.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            rootStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14)
         ])
 
         tabs.addTabViewItem(tabItem("1. 基本设置", view: basicSettingsView()))
@@ -445,6 +466,60 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         DispatchQueue.main.async {
             tabs.selectTabViewItem(at: 0)
         }
+    }
+
+    func subjectSwitcherView() -> NSView {
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.backgroundColor = AppTheme.panelBackground.cgColor
+        container.layer?.cornerRadius = 10
+        container.layer?.borderColor = AppTheme.subtleBorder.cgColor
+        container.layer?.borderWidth = 1
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = NSTextField(labelWithString: "当前科目")
+        label.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        subjectPopup.target = self
+        subjectPopup.action = #selector(subjectSelectionChanged)
+        subjectPopup.controlSize = .small
+        subjectPopup.font = NSFont.systemFont(ofSize: 12)
+        subjectPopup.translatesAutoresizingMaskIntoConstraints = false
+
+        let newButton = actionButton("新建科目", action: #selector(createNewSubject), primary: true, tooltip: "保存当前科目后，建立一门新的空白科目。")
+        let saveButton = actionButton("保存当前科目", action: #selector(saveCurrentSubjectNow), tooltip: "立即保存当前科目的设置、学生和成绩。")
+        newButton.translatesAutoresizingMaskIntoConstraints = false
+        saveButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let hint = NSTextField(labelWithString: "切换科目前会自动保存当前科目。")
+        hint.font = NSFont.systemFont(ofSize: 12)
+        hint.textColor = .secondaryLabelColor
+        hint.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(label)
+        container.addSubview(subjectPopup)
+        container.addSubview(newButton)
+        container.addSubview(saveButton)
+        container.addSubview(hint)
+
+        NSLayoutConstraint.activate([
+            container.heightAnchor.constraint(equalToConstant: 44),
+            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            subjectPopup.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 10),
+            subjectPopup.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            subjectPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
+            newButton.leadingAnchor.constraint(equalTo: subjectPopup.trailingAnchor, constant: 10),
+            newButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            saveButton.leadingAnchor.constraint(equalTo: newButton.trailingAnchor, constant: 8),
+            saveButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            hint.leadingAnchor.constraint(equalTo: saveButton.trailingAnchor, constant: 12),
+            hint.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -14),
+            hint.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        return container
     }
 
     func tabItem(_ title: String, view: NSView) -> NSTabViewItem {
@@ -1448,6 +1523,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         studentTable.reloadData()
         recalculateAndReload()
         scheduleAutosave()
+        saveAutosavedDraft()
     }
 
     @objc func applyQuestionTypes() {
@@ -1755,8 +1831,19 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         appSupportDirectory().appendingPathComponent("课程记录索引.json")
     }
 
-    func autosaveDraftURL() -> URL {
-        appSupportDirectory().appendingPathComponent("自动保存草稿.json")
+    func subjectIndexURL() -> URL {
+        appSupportDirectory().appendingPathComponent("科目草稿索引.json")
+    }
+
+    func subjectDraftDirectory() -> URL {
+        let directory = appSupportDirectory().appendingPathComponent("科目草稿", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    func autosaveDraftURL(subjectID: String? = nil) -> URL {
+        let id = sanitizedSubjectID(subjectID ?? currentSubjectID)
+        return subjectDraftDirectory().appendingPathComponent("\(id).json")
     }
 
     func scheduleAutosave() {
@@ -1774,17 +1861,177 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         autosaveWorkItem = nil
         var config = buildConfig(includeBlankStudents: true)
         config["autosaved_at"] = ISO8601DateFormatter().string(from: Date())
+        config["subject_id"] = currentSubjectID
         if let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted]) {
             try? data.write(to: autosaveDraftURL(), options: [.atomic])
         }
+        upsertSubjectDraft(id: currentSubjectID, name: subjectDisplayName(from: config), updatedAt: config["autosaved_at"] as? String ?? "")
+        saveSubjectIndex()
+        updateSubjectPopup()
     }
 
     func restoreAutosavedDraft() {
+        if subjectDrafts.isEmpty {
+            migrateLegacyAutosaveIfNeeded()
+        }
+        if currentSubjectID == "default", let first = subjectDrafts.first {
+            currentSubjectID = first.id
+        }
         let url = autosaveDraftURL()
         guard let data = try? Data(contentsOf: url),
               let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         isRestoringAutosave = true
         applyConfigDictionary(config, autosaveAfterApply: false)
+        isRestoringAutosave = false
+    }
+
+    func legacyAutosaveDraftURL() -> URL {
+        appSupportDirectory().appendingPathComponent("自动保存草稿.json")
+    }
+
+    func loadSubjectIndex() {
+        guard let data = try? Data(contentsOf: subjectIndexURL()),
+              let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            subjectDrafts = []
+            return
+        }
+        subjectDrafts = items.compactMap { item in
+            guard let id = item["id"] as? String, !id.isEmpty else { return nil }
+            return SubjectDraftRecord(
+                id: id,
+                name: item["name"] as? String ?? id,
+                updatedAt: item["updated_at"] as? String ?? ""
+            )
+        }
+    }
+
+    func saveSubjectIndex() {
+        let items = subjectDrafts.map { ["id": $0.id, "name": $0.name, "updated_at": $0.updatedAt] }
+        if let data = try? JSONSerialization.data(withJSONObject: items, options: [.prettyPrinted]) {
+            try? data.write(to: subjectIndexURL(), options: [.atomic])
+        }
+    }
+
+    func upsertSubjectDraft(id: String, name: String, updatedAt: String) {
+        let record = SubjectDraftRecord(id: id, name: name.isEmpty ? "未命名科目" : name, updatedAt: updatedAt)
+        subjectDrafts.removeAll { $0.id == id }
+        subjectDrafts.insert(record, at: 0)
+    }
+
+    func updateSubjectPopup() {
+        isUpdatingSubjectPopup = true
+        subjectPopup.removeAllItems()
+        if subjectDrafts.isEmpty {
+            subjectPopup.addItem(withTitle: "未命名科目")
+            subjectPopup.lastItem?.representedObject = currentSubjectID
+        } else {
+            for record in subjectDrafts {
+                subjectPopup.addItem(withTitle: record.name)
+                subjectPopup.lastItem?.representedObject = record.id
+            }
+            if let index = subjectDrafts.firstIndex(where: { $0.id == currentSubjectID }) {
+                subjectPopup.selectItem(at: index)
+            }
+        }
+        isUpdatingSubjectPopup = false
+    }
+
+    func subjectDisplayName(from config: [String: Any]? = nil) -> String {
+        let course = (config?["course_name"] as? String ?? courseField.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        let klass = (config?["class_name"] as? String ?? classField.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        let term = (config?["term"] as? String ?? termField.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [course, klass, term].filter { !$0.isEmpty }
+        return parts.isEmpty ? "未命名科目" : parts.joined(separator: " - ")
+    }
+
+    func sanitizedSubjectID(_ id: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let scalars = id.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        let value = String(scalars).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        return value.isEmpty ? "default" : value
+    }
+
+    func migrateLegacyAutosaveIfNeeded() {
+        let legacy = legacyAutosaveDraftURL()
+        guard FileManager.default.fileExists(atPath: legacy.path),
+              !FileManager.default.fileExists(atPath: autosaveDraftURL(subjectID: "default").path),
+              let data = try? Data(contentsOf: legacy),
+              var config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        config["subject_id"] = "default"
+        if let out = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted]) {
+            try? out.write(to: autosaveDraftURL(subjectID: "default"), options: [.atomic])
+            upsertSubjectDraft(id: "default", name: subjectDisplayName(from: config), updatedAt: config["autosaved_at"] as? String ?? "")
+            saveSubjectIndex()
+        }
+    }
+
+    @objc func subjectSelectionChanged() {
+        if isUpdatingSubjectPopup { return }
+        guard let selectedID = subjectPopup.selectedItem?.representedObject as? String,
+              selectedID != currentSubjectID else { return }
+        saveAutosavedDraft()
+        loadSubjectDraft(id: selectedID)
+    }
+
+    @objc func saveCurrentSubjectNow() {
+        window?.makeFirstResponder(nil)
+        saveAutosavedDraft()
+        showAlert("当前科目已保存", "已保存：\(subjectDisplayName())")
+    }
+
+    @objc func createNewSubject() {
+        window?.makeFirstResponder(nil)
+        saveAutosavedDraft()
+        currentSubjectID = "subject-\(UUID().uuidString)"
+        resetForNewSubject()
+        saveAutosavedDraft()
+        updateSubjectPopup()
+    }
+
+    func loadSubjectDraft(id: String) {
+        currentSubjectID = id
+        let url = autosaveDraftURL(subjectID: id)
+        guard let data = try? Data(contentsOf: url),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            resetForNewSubject()
+            saveAutosavedDraft()
+            return
+        }
+        isRestoringAutosave = true
+        applyConfigDictionary(config, autosaveAfterApply: false)
+        isRestoringAutosave = false
+        currentCourseRecord = nil
+        updateCourseArchiveLabel()
+        updateSubjectPopup()
+    }
+
+    func resetForNewSubject() {
+        isRestoringAutosave = true
+        courseField.stringValue = "新科目"
+        classField.stringValue = ""
+        termField.stringValue = ""
+        studentCountField.stringValue = "60"
+        usualWeightField.stringValue = "0.30"
+        finalWeightField.stringValue = "0.70"
+        outputField.stringValue = "\(NSHomeDirectory())/Documents/学生课业成绩分析输出"
+        questionTypes = [
+            QuestionType(name: "选择题", count: 10, points: "2"),
+            QuestionType(name: "填空题", count: 5, points: "4"),
+            QuestionType(name: "计算题", count: 4, points: "10"),
+            QuestionType(name: "证明题", count: 2, points: "10")
+        ]
+        knowledgeItems = []
+        targetItems = []
+        students = []
+        currentCourseRecord = nil
+        rebuildQuestionsAndStudents(resetStudents: true)
+        configureStudentTable()
+        questionTypeTable.reloadData()
+        knowledgeTable.reloadData()
+        targetTable.reloadData()
+        studentTable.reloadData()
+        recalculateAndReload()
+        updateCourseArchiveLabel()
         isRestoringAutosave = false
     }
 
@@ -1892,7 +2139,7 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         guard let url = panel.url else { return }
         do {
             try applyConfigFile(url)
-            scheduleAutosave()
+            saveAutosavedDraft()
             showAlert("课程已打开", "已恢复课程配置：\n\(url.path)")
         } catch {
             showAlert("打开课程失败", "\(error)")
