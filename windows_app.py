@@ -503,7 +503,13 @@ class GradeWindowsApp(tk.Tk):
         )
         self._setup_tree(self.knowledge_table, [("name", "知识点", 360), ("question_ids", "题目序号", 620)])
         self.knowledge_table.pack(fill=tk.X)
-        self._button_row(knowledge_section, [("新增知识点", self.add_knowledge), ("删除知识点", self.delete_knowledge)])
+        self._button_row(knowledge_section, [("+ 添加一行知识点", self.add_knowledge), ("- 删除选中的知识点", self.delete_knowledge)])
+        ttk.Label(
+            knowledge_section,
+            text="删除前请先点选知识点表中的一行；新增后会自动跳到新行，可直接填写知识点和题号。",
+            foreground="#666666",
+            wraplength=1000,
+        ).pack(anchor="w", pady=(2, 0))
 
         target_section = self._section(content, "课程目标设置")
         self.target_table = EditableTreeview(
@@ -515,7 +521,13 @@ class GradeWindowsApp(tk.Tk):
         )
         self._setup_tree(self.target_table, [("name", "课程目标", 360), ("question_ids", "题目序号", 620)])
         self.target_table.pack(fill=tk.X)
-        self._button_row(target_section, [("新增课程目标", self.add_target), ("删除课程目标", self.delete_target)])
+        self._button_row(target_section, [("+ 添加一行课程目标", self.add_target), ("- 删除选中的课程目标", self.delete_target)])
+        ttk.Label(
+            target_section,
+            text="删除前请先点选课程目标表中的一行；新增后会自动跳到新行，可直接填写课程目标和题号。",
+            foreground="#666666",
+            wraplength=1000,
+        ).pack(anchor="w", pady=(2, 0))
         return outer
 
     def _score_entry_tab(self, parent) -> ttk.Frame:
@@ -579,9 +591,9 @@ class GradeWindowsApp(tk.Tk):
 
     def _button_row(self, parent, buttons: list[tuple[str, object]]) -> None:
         row = ttk.Frame(parent)
-        row.pack(anchor="e", pady=(8, 0))
+        row.pack(anchor="w", pady=(8, 0))
         for text, command in buttons:
-            ttk.Button(row, text=text, command=command).pack(side=tk.LEFT, padx=(8, 0))
+            ttk.Button(row, text=text, command=command).pack(side=tk.LEFT, padx=(0, 8))
 
     def rebuild_questions_and_students(self, reset_students: bool) -> None:
         self.question_scores = []
@@ -763,32 +775,50 @@ class GradeWindowsApp(tk.Tk):
     def add_knowledge(self) -> None:
         self.knowledge_items.append(GroupItem("新知识点", "Q1"))
         self.reload_question_goal_tables()
+        self._select_tree_row(self.knowledge_table, len(self.knowledge_items) - 1, edit=True)
         self.schedule_autosave()
 
     def delete_knowledge(self) -> None:
         selected = self.knowledge_table.selection()
-        if selected:
-            index = int(selected[0])
-            if 0 <= index < len(self.knowledge_items):
-                self.knowledge_items.pop(index)
-                self.reload_question_goal_tables()
-                self.recalculate_and_reload()
-                self.schedule_autosave()
+        if not selected:
+            messagebox.showinfo("请选择知识点", "请先在知识点表中点选要删除的一行，再点击“- 删除选中的知识点”。")
+            return
+        index = int(selected[0])
+        if 0 <= index < len(self.knowledge_items):
+            self.knowledge_items.pop(index)
+            self.reload_question_goal_tables()
+            self._select_tree_row(self.knowledge_table, min(index, len(self.knowledge_items) - 1))
+            self.recalculate_and_reload()
+            self.schedule_autosave()
 
     def add_target(self) -> None:
         self.target_items.append(GroupItem("新课程目标", "Q1"))
         self.reload_question_goal_tables()
+        self._select_tree_row(self.target_table, len(self.target_items) - 1, edit=True)
         self.schedule_autosave()
 
     def delete_target(self) -> None:
         selected = self.target_table.selection()
-        if selected:
-            index = int(selected[0])
-            if 0 <= index < len(self.target_items):
-                self.target_items.pop(index)
-                self.reload_question_goal_tables()
-                self.recalculate_and_reload()
-                self.schedule_autosave()
+        if not selected:
+            messagebox.showinfo("请选择课程目标", "请先在课程目标表中点选要删除的一行，再点击“- 删除选中的课程目标”。")
+            return
+        index = int(selected[0])
+        if 0 <= index < len(self.target_items):
+            self.target_items.pop(index)
+            self.reload_question_goal_tables()
+            self._select_tree_row(self.target_table, min(index, len(self.target_items) - 1))
+            self.recalculate_and_reload()
+            self.schedule_autosave()
+
+    def _select_tree_row(self, tree: EditableTreeview, index: int, edit: bool = False) -> None:
+        if index < 0:
+            return
+        item_id = str(index)
+        if item_id not in tree.get_children(""):
+            return
+        tree.set_active_cell(item_id, 0)
+        if edit:
+            tree.after(50, lambda: tree.start_edit(item_id, tree["columns"][0]))
 
     def add_student(self) -> None:
         self.students.append(StudentRow("", "", "", "", [""] * len(self.question_scores)))

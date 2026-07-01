@@ -666,6 +666,17 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         return button
     }
 
+    func helperText(_ text: String, width: CGFloat? = nil) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = NSFont.systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .left
+        label.maximumNumberOfLines = 2
+        label.lineBreakMode = .byWordWrapping
+        label.widthAnchor.constraint(equalToConstant: width ?? sectionBodyWidth).isActive = true
+        return label
+    }
+
     func reportPreview(_ textView: NSTextView, height: CGFloat = 300) -> NSScrollView {
         textView.isEditable = false
         textView.isSelectable = true
@@ -873,22 +884,24 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         targetPanel.spacing = 10
         targetPanel.alignment = .width
         targetPanel.setContentHuggingPriority(.required, for: .vertical)
-        targetPanel.addArrangedSubview(alignedButtonRow([
-            actionButton("新增课程目标", action: #selector(addTarget)),
-            actionButton("删除课程目标", action: #selector(deleteTarget))
-        ], width: sectionBodyWidth))
         targetPanel.addArrangedSubview(scroll(targetTable, height: 260, width: sectionBodyWidth))
+        targetPanel.addArrangedSubview(alignedButtonRow([
+            actionButton("+ 添加一行课程目标", action: #selector(addTarget), tooltip: "在课程目标表末尾增加一行，并自动定位到新行。"),
+            actionButton("- 删除选中的课程目标", action: #selector(deleteTarget), tooltip: "先在表格里点选一行，再点击删除。")
+        ], width: sectionBodyWidth))
+        targetPanel.addArrangedSubview(helperText("删除前请先点选课程目标表中的一行；新增后会自动跳到新行，可直接填写课程目标和题号。", width: sectionBodyWidth))
 
         let knowledgePanel = NSStackView()
         knowledgePanel.orientation = .vertical
         knowledgePanel.spacing = 10
         knowledgePanel.alignment = .width
         knowledgePanel.setContentHuggingPriority(.required, for: .vertical)
-        knowledgePanel.addArrangedSubview(alignedButtonRow([
-            actionButton("新增知识点", action: #selector(addKnowledge)),
-            actionButton("删除知识点", action: #selector(deleteKnowledge))
-        ], width: sectionBodyWidth))
         knowledgePanel.addArrangedSubview(scroll(knowledgeTable, height: 260, width: sectionBodyWidth))
+        knowledgePanel.addArrangedSubview(alignedButtonRow([
+            actionButton("+ 添加一行知识点", action: #selector(addKnowledge), tooltip: "在知识点表末尾增加一行，并自动定位到新行。"),
+            actionButton("- 删除选中的知识点", action: #selector(deleteKnowledge), tooltip: "先在表格里点选一行，再点击删除。")
+        ], width: sectionBodyWidth))
+        knowledgePanel.addArrangedSubview(helperText("删除前请先点选知识点表中的一行；新增后会自动跳到新行，可直接填写知识点和题号。", width: sectionBodyWidth))
 
         goals.addArrangedSubview(sectionBox("课程目标设置表（课程目标-题目对应）", targetPanel))
         goals.addArrangedSubview(sectionBox("知识点设置表（知识点-题目对应）", knowledgePanel))
@@ -1550,12 +1563,64 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     @objc func addQuestionType() { questionTypes.append(QuestionType(name: "新题型", count: 1, points: "10")); applyQuestionTypes() }
     @objc func deleteQuestionType() { if questionTypeTable.selectedRow >= 0 { questionTypes.remove(at: questionTypeTable.selectedRow); questionTypeTable.reloadData(); applyQuestionTypes() } }
-    @objc func addKnowledge() { knowledgeItems.append(GroupItem(name: "新知识点", questionIds: "Q1")); knowledgeTable.reloadData(); scheduleAutosave() }
-    @objc func deleteKnowledge() { if knowledgeTable.selectedRow >= 0 { knowledgeItems.remove(at: knowledgeTable.selectedRow); knowledgeTable.reloadData(); recalculateAndReload(); scheduleAutosave() } }
-    @objc func addTarget() { targetItems.append(GroupItem(name: "新课程目标", questionIds: "Q1")); targetTable.reloadData(); scheduleAutosave() }
-    @objc func deleteTarget() { if targetTable.selectedRow >= 0 { targetItems.remove(at: targetTable.selectedRow); targetTable.reloadData(); recalculateAndReload(); scheduleAutosave() } }
+    @objc func addKnowledge() {
+        knowledgeItems.append(GroupItem(name: "新知识点", questionIds: "Q1"))
+        knowledgeTable.reloadData()
+        selectAndEditRow(in: knowledgeTable, row: knowledgeItems.count - 1)
+        scheduleAutosave()
+    }
+
+    @objc func deleteKnowledge() {
+        let row = knowledgeTable.selectedRow
+        guard row >= 0, knowledgeItems.indices.contains(row) else {
+            showAlert("请选择知识点", "请先在知识点表中点选要删除的一行，再点击“- 删除选中的知识点”。")
+            return
+        }
+        knowledgeItems.remove(at: row)
+        knowledgeTable.reloadData()
+        selectNearbyRow(in: knowledgeTable, preferredRow: row, rowCount: knowledgeItems.count)
+        recalculateAndReload()
+        scheduleAutosave()
+    }
+
+    @objc func addTarget() {
+        targetItems.append(GroupItem(name: "新课程目标", questionIds: "Q1"))
+        targetTable.reloadData()
+        selectAndEditRow(in: targetTable, row: targetItems.count - 1)
+        scheduleAutosave()
+    }
+
+    @objc func deleteTarget() {
+        let row = targetTable.selectedRow
+        guard row >= 0, targetItems.indices.contains(row) else {
+            showAlert("请选择课程目标", "请先在课程目标表中点选要删除的一行，再点击“- 删除选中的课程目标”。")
+            return
+        }
+        targetItems.remove(at: row)
+        targetTable.reloadData()
+        selectNearbyRow(in: targetTable, preferredRow: row, rowCount: targetItems.count)
+        recalculateAndReload()
+        scheduleAutosave()
+    }
     @objc func addStudent() { students.append(StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count))); studentTable.reloadData(); scheduleAutosave() }
     @objc func deleteStudent() { if studentTable.selectedRow >= 0 { students.remove(at: studentTable.selectedRow); studentTable.reloadData(); recalculateAndReload(); scheduleAutosave() } }
+
+    func selectAndEditRow(in tableView: NSTableView, row: Int) {
+        guard row >= 0, row < tableView.numberOfRows else { return }
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        tableView.scrollRowToVisible(row)
+        DispatchQueue.main.async {
+            tableView.window?.makeFirstResponder(tableView)
+            tableView.editColumn(0, row: row, with: nil, select: true)
+        }
+    }
+
+    func selectNearbyRow(in tableView: NSTableView, preferredRow: Int, rowCount: Int) {
+        guard rowCount > 0 else { return }
+        let nextRow = min(max(preferredRow, 0), rowCount - 1)
+        tableView.selectRowIndexes(IndexSet(integer: nextRow), byExtendingSelection: false)
+        tableView.scrollRowToVisible(nextRow)
+    }
 
     @objc func pasteStudentsFromClipboard() {
         guard let text = NSPasteboard.general.string(forType: .string) else { return }
