@@ -831,8 +831,15 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             actionButton("删除学生", action: #selector(deleteStudent)),
             actionButton("重新计算", action: #selector(recalculateAndReload), tooltip: "刷新期末分、总评分、题型总分和预览统计。"),
             actionButton("从剪贴板粘贴成绩", action: #selector(pasteStudentsFromClipboard), primary: true, tooltip: "从 Excel 或表格软件复制多行学生成绩后，可直接粘贴。"),
+            actionButton("选择输出文件夹", action: #selector(chooseOutputDirectory), tooltip: "选择当前成绩 Excel 和报告保存位置。"),
+            actionButton("导出当前成绩到 Excel", action: #selector(exportScoresToExcel), primary: true, tooltip: "把当前学生成绩保存为 Excel 到指定输出文件夹。"),
             actionButton("从 Excel 同步成绩", action: #selector(importFromExcelWorkbook), tooltip: "从已经生成并修改过的 Excel 成绩工作簿读回 App。")
         ]))
+
+        let outputHint = NSTextField(wrappingLabelWithString: "导出的 Excel 会保存到“基本设置”中的输出目录；在 Excel 中修改并保存后，可点击“从 Excel 同步成绩”读回系统。")
+        outputHint.font = NSFont.systemFont(ofSize: 12)
+        outputHint.textColor = .secondaryLabelColor
+        stack.addArrangedSubview(outputHint)
 
         configureStudentTable()
         stack.addArrangedSubview(sectionBox("学生成绩表", scroll(studentTable, height: 560, width: sectionBodyWidth)))
@@ -2082,6 +2089,10 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         generateReportProducts(focus: "xlsx")
     }
 
+    @objc func exportScoresToExcel() {
+        generateReportProducts(focus: "score_xlsx")
+    }
+
     @objc func generateAttainmentReport() {
         generateReportProducts(focus: "docx")
     }
@@ -2093,7 +2104,10 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
             rememberCourseRecord(from: result)
             let xlsx = result["xlsx_path"] as? String ?? ""
             let docx = result["docx_path"] as? String ?? ""
-            if focus == "xlsx" {
+            if focus == "score_xlsx" {
+                showAlert("学生成绩 Excel 已导出", "Excel 文件已保存到指定输出文件夹：\n\(xlsx)\n\n后续可在 Excel 中修改成绩，保存后点击“从 Excel 同步成绩”读回系统。")
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: xlsx)])
+            } else if focus == "xlsx" {
                 showAlert("Excel 成绩统计报告生成成功", "Excel 文件：\n\(xlsx)\n\n已同步生成 Word 达成度报告：\n\(docx)")
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: xlsx)])
             } else {

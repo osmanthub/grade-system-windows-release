@@ -18,6 +18,14 @@ PYINSTALLER_SPEC="$ROOT_DIR/build/backend_cli_spec"
 PYINSTALLER_CONFIG="$ROOT_DIR/build/pyinstaller_config"
 BACKEND_RUNTIME_DIR="$RESOURCES_DIR/backend_runtime"
 
+clean_macos_metadata() {
+    local target="$1"
+    chmod -R u+w "$target" 2>/dev/null || true
+    xattr -rd com.apple.FinderInfo "$target" 2>/dev/null || true
+    xattr -rd com.apple.ResourceFork "$target" 2>/dev/null || true
+    xattr -cr "$target" || true
+}
+
 cd "$ROOT_DIR"
 
 rm -rf "$APP_PATH" "$STAGING_APP_PATH"
@@ -92,24 +100,23 @@ do
     cp "$ROOT_DIR/$file" "$RESOURCES_DIR/$file"
 done
 
-xattr -cr "$APP_PATH" || true
+clean_macos_metadata "$APP_PATH"
 rm -rf "$STAGING_APP_PATH"
 cp -R "$APP_PATH" "$STAGING_APP_PATH"
-xattr -cr "$STAGING_APP_PATH" || true
+clean_macos_metadata "$STAGING_APP_PATH"
 codesign --force --deep --sign - "$STAGING_APP_PATH"
 rm -rf "$APP_PATH"
 ditto --norsrc --noextattr --noqtn "$STAGING_APP_PATH" "$APP_PATH"
-xattr -cr "$APP_PATH" || true
+clean_macos_metadata "$APP_PATH"
 codesign --force --deep --sign - "$APP_PATH"
-if xattr -p com.apple.FinderInfo "$APP_PATH" >/dev/null 2>&1; then
-    xattr -d com.apple.FinderInfo "$APP_PATH" || true
-fi
+clean_macos_metadata "$APP_PATH"
+codesign --force --deep --sign - "$APP_PATH"
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$APP_PATH" "$ROOT_DIR/release/mac/${APP_NAME}.zip"
 
 rm -rf "$ROOT_DIR/build/pkgroot"
 mkdir -p "$ROOT_DIR/build/pkgroot/Applications"
 cp -R "$APP_PATH" "$ROOT_DIR/build/pkgroot/Applications/$APP_NAME.app"
-xattr -cr "$ROOT_DIR/build/pkgroot/Applications/$APP_NAME.app" || true
+clean_macos_metadata "$ROOT_DIR/build/pkgroot/Applications/$APP_NAME.app"
 pkgbuild --root "$ROOT_DIR/build/pkgroot" \
     --identifier "edu.local.integrated-grade-system.native" \
     --version "2.1" \
@@ -128,9 +135,8 @@ else
     echo "当前环境无法创建 dmg；已保留 app、zip 和 pkg。"
 fi
 
-if xattr -p com.apple.FinderInfo "$APP_PATH" >/dev/null 2>&1; then
-    xattr -d com.apple.FinderInfo "$APP_PATH" || true
-fi
+clean_macos_metadata "$APP_PATH"
+codesign --force --deep --sign - "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH"
 
 echo "macOS 原生应用已生成：$APP_PATH"

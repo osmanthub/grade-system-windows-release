@@ -482,13 +482,20 @@ class GradeWindowsApp(tk.Tk):
 
     def _score_entry_tab(self, parent) -> ttk.Frame:
         frame = ttk.Frame(parent, padding=16)
-        self._heading(frame, "成绩录入", "输入学生信息、平时成绩和每道题得分。期末成绩、总评成绩和题型总分自动计算。支持从剪贴板粘贴整张 Excel 表格。")
+        self._heading(frame, "成绩录入", "输入学生信息、平时成绩和每道题得分。录入后可直接导出 Excel 到指定输出文件夹，也可从该 Excel 同步回系统。")
         toolbar = ttk.Frame(frame)
         toolbar.pack(fill=tk.X, pady=(0, 8))
         ttk.Button(toolbar, text="粘贴学生成绩", command=self.paste_students_from_clipboard).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(toolbar, text="选择输出文件夹", command=self.choose_output_dir).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(toolbar, text="导出当前成绩到 Excel", command=self.export_scores_to_excel, style="Primary.TButton").pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(toolbar, text="从 Excel 同步成绩", command=self.import_from_excel).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(toolbar, text="新增学生", command=self.add_student).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(toolbar, text="删除学生", command=self.delete_student).pack(side=tk.LEFT, padx=(0, 8))
+
+        output_row = ttk.Frame(frame)
+        output_row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(output_row, text="输出目录：", foreground="#666666").pack(side=tk.LEFT)
+        ttk.Label(output_row, textvariable=self.output_dir_var, foreground="#666666", wraplength=980).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         table_frame = ttk.Frame(frame)
         table_frame.pack(fill=tk.BOTH, expand=True)
@@ -856,6 +863,7 @@ class GradeWindowsApp(tk.Tk):
         selected = filedialog.askopenfilename(
             title="选择已填写成绩的 Excel 工作簿",
             filetypes=[("Excel 工作簿", "*.xlsx *.xlsm"), ("所有文件", "*.*")],
+            initialdir=self.output_dir_var.get(),
         )
         if not selected:
             return
@@ -865,6 +873,9 @@ class GradeWindowsApp(tk.Tk):
             messagebox.showinfo("Excel 成绩已同步到 App", f"已读取：\n{selected}")
         except Exception as exc:
             messagebox.showerror("Excel 同步失败", str(exc))
+
+    def export_scores_to_excel(self) -> None:
+        self.generate_products("score_xlsx")
 
     def course_index_path(self) -> Path:
         return app_support_dir() / "课程记录索引.json"
@@ -1223,7 +1234,12 @@ class GradeWindowsApp(tk.Tk):
             self.remember_course_record(result)
             xlsx = result.get("xlsx_path", "")
             docx = result.get("docx_path", "")
-            if focus == "xlsx":
+            if focus == "score_xlsx":
+                messagebox.showinfo(
+                    "学生成绩 Excel 已导出",
+                    f"Excel 文件已保存到指定输出文件夹：\n{xlsx}\n\n后续可在 Excel 中修改成绩，保存后点击“从 Excel 同步成绩”读回系统。",
+                )
+            elif focus == "xlsx":
                 messagebox.showinfo("Excel 成绩统计报告生成成功", f"Excel 文件：\n{xlsx}\n\n已同步生成 Word 达成度报告：\n{docx}")
             else:
                 messagebox.showinfo("Word 课程目标达成度分析报告生成成功", f"Word 报告：\n{docx}\n\n已同步生成 Excel 成绩工作簿：\n{xlsx}")

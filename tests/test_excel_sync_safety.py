@@ -119,11 +119,51 @@ class ExcelSyncSafetyTests(unittest.TestCase):
             self.assertIn("Q11", q_columns, "测试工作簿应能在成绩录入标题中定位 Q11")
             score_sheet.cell(5, q_columns["Q11"], 9)
             workbook.save(workbook_path)
+            workbook.close()
 
             imported = read_workbook(workbook_path)
             self.assertEqual(imported["students"][0]["student_id"], "2026999")
             self.assertEqual(float(imported["students"][0]["scores"][10]), 9.0)
             self.assertEqual([float(value) for value in imported["students"][0]["scores"][:10]], [1.0] * 10)
+
+    def test_scores_export_to_selected_output_dir_and_sync_back(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            output_dir = Path(temp) / "指定输出文件夹"
+            config = {
+                "course_name": "指定输出测试",
+                "class_name": "几何1班",
+                "term": "2026春",
+                "student_count": 2,
+                "usual_weight": 0.3,
+                "final_weight": 0.7,
+                "output_dir": str(output_dir),
+                "question_types": [
+                    {"name": "选择题", "count": 2, "points": "5"},
+                    {"name": "证明题", "count": 1, "points": "10"},
+                ],
+                "knowledge_points": [{"name": "知识点A", "question_ids": "Q1-Q3"}],
+                "target_points": [{"name": "课程目标1", "question_ids": "Q1-Q3"}],
+                "students": [
+                    {"student_id": "A001", "name": "甲", "gender": "女", "usual": "91", "scores": ["5", "4", "8"]},
+                    {"student_id": "A002", "name": "乙", "gender": "男", "usual": "85", "scores": ["4", "5", "7"]},
+                ],
+            }
+            config_path = Path(temp) / "config.json"
+            config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+
+            result = run_backend_generation(config_path)
+            workbook_path = Path(result["xlsx_path"])
+
+            self.assertTrue(workbook_path.exists())
+            self.assertEqual(workbook_path.parent.parent, output_dir)
+            self.assertTrue(Path(result["config_path"]).exists())
+
+            imported = read_workbook(workbook_path)
+            self.assertEqual(imported["course_name"], "指定输出测试")
+            self.assertEqual(imported["students"][0]["student_id"], "A001")
+            self.assertEqual(imported["students"][1]["name"], "乙")
+            self.assertEqual(_numeric_list(imported["students"][0]["scores"]), [5.0, 4.0, 8.0])
+            self.assertEqual(_numeric_list(imported["students"][1]["scores"]), [4.0, 5.0, 7.0])
 
 
 if __name__ == "__main__":
