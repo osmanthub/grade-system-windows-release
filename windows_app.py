@@ -315,6 +315,8 @@ class GradeWindowsApp(tk.Tk):
         self.students: list[StudentRow] = []
         self.current_course_record: CourseRecord | None = None
         self.recent_course_records: list[CourseRecord] = []
+        self.autosave_job: str | None = None
+        self.restoring_autosave = False
 
         self.course_var = tk.StringVar(value="高等几何")
         self.class_var = tk.StringVar(value="2026级数学师范1班")
@@ -326,13 +328,26 @@ class GradeWindowsApp(tk.Tk):
         self.course_archive_var = tk.StringVar(value="尚未生成课程流程文件。")
 
         self.basic_entries: list[ttk.Entry] = []
+        self.autosave_variables = [
+            self.course_var,
+            self.class_var,
+            self.term_var,
+            self.student_count_var,
+            self.usual_weight_var,
+            self.final_weight_var,
+            self.output_dir_var,
+        ]
+        for variable in self.autosave_variables:
+            variable.trace_add("write", lambda *_: self.schedule_autosave())
         self.rebuild_questions_and_students(reset_students=True)
         self._configure_style()
         self._build_ui()
         self.load_course_index()
+        self.restore_autosaved_draft()
         self.update_course_archive_text()
         self.reload_question_goal_tables()
         self.recalculate_and_reload()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _configure_style(self) -> None:
         style = ttk.Style(self)
@@ -666,6 +681,7 @@ class GradeWindowsApp(tk.Tk):
                 self.knowledge_items[row].question_ids = value
             self.reload_question_goal_tables()
             self.recalculate_and_reload()
+            self.schedule_autosave()
             return
         if tree is self.target_table and row < len(self.target_items):
             if column == "name":
@@ -674,6 +690,7 @@ class GradeWindowsApp(tk.Tk):
                 self.target_items[row].question_ids = value
             self.reload_question_goal_tables()
             self.recalculate_and_reload()
+            self.schedule_autosave()
             return
         if tree is self.student_table and row < len(self.students):
             student = self.students[row]
@@ -693,17 +710,20 @@ class GradeWindowsApp(tk.Tk):
                         break
             self.reload_student_table()
             self.recalculate_and_reload()
+            self.schedule_autosave()
 
     def apply_student_count(self) -> None:
         self.rebuild_questions_and_students(reset_students=False)
         self.configure_student_table()
         self.recalculate_and_reload()
+        self.schedule_autosave()
 
     def apply_question_types(self) -> None:
         self.rebuild_questions_and_students(reset_students=False)
         self.reload_question_goal_tables()
         self.configure_student_table()
         self.recalculate_and_reload()
+        self.schedule_autosave()
 
     def add_question_type(self) -> None:
         self.question_types.append(QuestionType("新题型", 1, "10"))
@@ -720,6 +740,7 @@ class GradeWindowsApp(tk.Tk):
     def add_knowledge(self) -> None:
         self.knowledge_items.append(GroupItem("新知识点", "Q1"))
         self.reload_question_goal_tables()
+        self.schedule_autosave()
 
     def delete_knowledge(self) -> None:
         selected = self.knowledge_table.selection()
@@ -729,10 +750,12 @@ class GradeWindowsApp(tk.Tk):
                 self.knowledge_items.pop(index)
                 self.reload_question_goal_tables()
                 self.recalculate_and_reload()
+                self.schedule_autosave()
 
     def add_target(self) -> None:
         self.target_items.append(GroupItem("新课程目标", "Q1"))
         self.reload_question_goal_tables()
+        self.schedule_autosave()
 
     def delete_target(self) -> None:
         selected = self.target_table.selection()
@@ -742,11 +765,13 @@ class GradeWindowsApp(tk.Tk):
                 self.target_items.pop(index)
                 self.reload_question_goal_tables()
                 self.recalculate_and_reload()
+                self.schedule_autosave()
 
     def add_student(self) -> None:
         self.students.append(StudentRow("", "", "", "", [""] * len(self.question_scores)))
         self.student_count_var.set(str(len(self.students)))
         self.reload_student_table()
+        self.schedule_autosave()
 
     def delete_student(self) -> None:
         selected = self.student_table.selection() if self.student_table else []
@@ -757,11 +782,13 @@ class GradeWindowsApp(tk.Tk):
                 self.student_count_var.set(str(len(self.students)))
                 self.reload_student_table()
                 self.recalculate_and_reload()
+                self.schedule_autosave()
 
     def choose_output_dir(self) -> None:
         selected = filedialog.askdirectory(title="选择 Excel 和 Word 报告保存位置", initialdir=self.output_dir_var.get())
         if selected:
             self.output_dir_var.set(selected)
+            self.schedule_autosave()
 
     def paste_students_from_clipboard(self) -> None:
         try:
@@ -784,6 +811,7 @@ class GradeWindowsApp(tk.Tk):
             self.student_count_var.set(str(len(parsed)))
             self.configure_student_table()
             self.recalculate_and_reload()
+            self.schedule_autosave()
 
     def parse_clipboard_rows(self, text: str) -> list[list[str]]:
         return [
@@ -879,6 +907,44 @@ class GradeWindowsApp(tk.Tk):
 
     def course_index_path(self) -> Path:
         return app_support_dir() / "课程记录索引.json"
+
+    def autosave_draft_path(self) -> Path:
+        return app_support_dir() / "自动保存草稿.json"
+
+    def schedule_autosave(self) -> None:
+        if self.restoring_autosave:
+            return
+        if self.autosave_job:
+            self.after_cancel(self.autosave_job)
+        self.autosave_job = self.after(600, self.save_autosaved_draft)
+
+    def save_autosaved_draft(self) -> None:
+        self.autosave_job = None
+        config = self._build_config(include_blank_students=True)
+        config["autosaved_at"] = datetime.now().isoformat(timespec="seconds")
+        temp_path = self.autosave_draft_path().with_suffix(".tmp")
+        temp_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        temp_path.replace(self.autosave_draft_path())
+
+    def restore_autosaved_draft(self) -> None:
+        path = self.autosave_draft_path()
+        if not path.exists():
+            return
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        self.restoring_autosave = True
+        try:
+            self.apply_config_dict(config, autosave_after_apply=False)
+        finally:
+            self.restoring_autosave = False
+
+    def on_close(self) -> None:
+        try:
+            self.save_autosaved_draft()
+        finally:
+            self.destroy()
 
     def load_course_index(self) -> None:
         path = self.course_index_path()
@@ -1001,8 +1067,9 @@ class GradeWindowsApp(tk.Tk):
         self.recent_course_records.insert(0, self.current_course_record)
         self.save_course_index()
         self.update_course_archive_text()
+        self.schedule_autosave()
 
-    def apply_config_dict(self, config: dict) -> None:
+    def apply_config_dict(self, config: dict, autosave_after_apply: bool = True) -> None:
         if config.get("course_name"):
             self.course_var.set(str(config["course_name"]))
         if config.get("class_name"):
@@ -1037,6 +1104,8 @@ class GradeWindowsApp(tk.Tk):
         self.reload_question_goal_tables()
         self.configure_student_table()
         self.recalculate_and_reload()
+        if autosave_after_apply:
+            self.schedule_autosave()
 
     def apply_imported_workbook(self, data: dict) -> None:
         self.apply_config_dict({
@@ -1208,6 +1277,10 @@ class GradeWindowsApp(tk.Tk):
             canvas.create_line(*points, fill="#D64545", width=2, smooth=True)
 
     def build_config(self) -> dict:
+        return self._build_config(include_blank_students=False)
+
+    def _build_config(self, include_blank_students: bool) -> dict:
+        saved_students = self.students if include_blank_students else self.valid_students()
         return {
             "course_name": self.course_var.get(),
             "class_name": self.class_var.get(),
@@ -1219,7 +1292,7 @@ class GradeWindowsApp(tk.Tk):
             "question_types": [{"name": item.name, "count": item.count, "points": item.points} for item in self.question_types],
             "knowledge_points": [{"name": item.name, "question_ids": item.question_ids} for item in self.knowledge_items],
             "target_points": [{"name": item.name, "question_ids": item.question_ids} for item in self.target_items],
-            "students": [{"student_id": item.student_id, "name": item.name, "gender": item.gender, "usual": item.usual, "scores": item.scores} for item in self.valid_students()],
+            "students": [{"student_id": item.student_id, "name": item.name, "gender": item.gender, "usual": item.usual, "scores": item.scores} for item in saved_students],
         }
 
     def generate_products(self, focus: str) -> None:

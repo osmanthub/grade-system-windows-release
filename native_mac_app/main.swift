@@ -390,6 +390,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     var questionScores: [(qid: String, typeName: String, maxScore: Double)] = []
     var currentCourseRecord: CourseRecord?
     var recentCourseRecords: [CourseRecord] = []
+    var autosaveWorkItem: DispatchWorkItem?
+    var isRestoringAutosave = false
 
     let questionTypeTable = NSTableView()
     let knowledgeTable = NSTableView()
@@ -417,6 +419,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         rebuildQuestionsAndStudents(resetStudents: true)
         buildUI()
         loadCourseIndex()
+        restoreAutosavedDraft()
         updateCourseArchiveLabel()
     }
 
@@ -1149,9 +1152,16 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
-        guard let field = obj.object as? NSTextField,
-              let identifier = field.identifier?.rawValue else { return }
+        guard let field = obj.object as? NSTextField else { return }
+        guard let identifier = field.identifier?.rawValue else {
+            if basicSettingFields.contains(where: { $0 === field }) {
+                recalculateAndReload()
+                scheduleAutosave()
+            }
+            return
+        }
         updateModelFromField(field, identifier: identifier, reloadTables: !isNavigatingTableCell, refresh: !isNavigatingTableCell)
+        scheduleAutosave()
     }
 
     @discardableResult
@@ -1196,6 +1206,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             }
         }
         if refresh { recalculateAndReload() }
+        if didUpdate { scheduleAutosave() }
         return didUpdate
     }
 
@@ -1436,6 +1447,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         configureStudentTable()
         studentTable.reloadData()
         recalculateAndReload()
+        scheduleAutosave()
     }
 
     @objc func applyQuestionTypes() {
@@ -1444,6 +1456,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         questionTypeTable.reloadData()
         studentTable.reloadData()
         recalculateAndReload()
+        scheduleAutosave()
     }
 
     @objc func chooseOutputDirectory() {
@@ -1455,17 +1468,18 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         panel.directoryURL = URL(fileURLWithPath: outputField.stringValue, isDirectory: true)
         if panel.runModal() == .OK, let url = panel.url {
             outputField.stringValue = url.path
+            scheduleAutosave()
         }
     }
 
     @objc func addQuestionType() { questionTypes.append(QuestionType(name: "新题型", count: 1, points: "10")); applyQuestionTypes() }
     @objc func deleteQuestionType() { if questionTypeTable.selectedRow >= 0 { questionTypes.remove(at: questionTypeTable.selectedRow); questionTypeTable.reloadData(); applyQuestionTypes() } }
-    @objc func addKnowledge() { knowledgeItems.append(GroupItem(name: "新知识点", questionIds: "Q1")); knowledgeTable.reloadData() }
-    @objc func deleteKnowledge() { if knowledgeTable.selectedRow >= 0 { knowledgeItems.remove(at: knowledgeTable.selectedRow); knowledgeTable.reloadData() } }
-    @objc func addTarget() { targetItems.append(GroupItem(name: "新课程目标", questionIds: "Q1")); targetTable.reloadData() }
-    @objc func deleteTarget() { if targetTable.selectedRow >= 0 { targetItems.remove(at: targetTable.selectedRow); targetTable.reloadData() } }
-    @objc func addStudent() { students.append(StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count))); studentTable.reloadData() }
-    @objc func deleteStudent() { if studentTable.selectedRow >= 0 { students.remove(at: studentTable.selectedRow); studentTable.reloadData(); recalculateAndReload() } }
+    @objc func addKnowledge() { knowledgeItems.append(GroupItem(name: "新知识点", questionIds: "Q1")); knowledgeTable.reloadData(); scheduleAutosave() }
+    @objc func deleteKnowledge() { if knowledgeTable.selectedRow >= 0 { knowledgeItems.remove(at: knowledgeTable.selectedRow); knowledgeTable.reloadData(); recalculateAndReload(); scheduleAutosave() } }
+    @objc func addTarget() { targetItems.append(GroupItem(name: "新课程目标", questionIds: "Q1")); targetTable.reloadData(); scheduleAutosave() }
+    @objc func deleteTarget() { if targetTable.selectedRow >= 0 { targetItems.remove(at: targetTable.selectedRow); targetTable.reloadData(); recalculateAndReload(); scheduleAutosave() } }
+    @objc func addStudent() { students.append(StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count))); studentTable.reloadData(); scheduleAutosave() }
+    @objc func deleteStudent() { if studentTable.selectedRow >= 0 { students.remove(at: studentTable.selectedRow); studentTable.reloadData(); recalculateAndReload(); scheduleAutosave() } }
 
     @objc func pasteStudentsFromClipboard() {
         guard let text = NSPasteboard.general.string(forType: .string) else { return }
@@ -1489,6 +1503,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             configureStudentTable()
             studentTable.reloadData()
             recalculateAndReload()
+            scheduleAutosave()
         }
     }
 
@@ -1594,6 +1609,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         targetTable.reloadData()
         studentTable.reloadData()
         recalculateAndReload()
+        scheduleAutosave()
     }
 
     func parseClipboardRows(_ text: String) -> [[String]] {
@@ -1739,6 +1755,39 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         appSupportDirectory().appendingPathComponent("课程记录索引.json")
     }
 
+    func autosaveDraftURL() -> URL {
+        appSupportDirectory().appendingPathComponent("自动保存草稿.json")
+    }
+
+    func scheduleAutosave() {
+        if isRestoringAutosave { return }
+        autosaveWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.saveAutosavedDraft()
+        }
+        autosaveWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: item)
+    }
+
+    func saveAutosavedDraft() {
+        autosaveWorkItem?.cancel()
+        autosaveWorkItem = nil
+        var config = buildConfig(includeBlankStudents: true)
+        config["autosaved_at"] = ISO8601DateFormatter().string(from: Date())
+        if let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted]) {
+            try? data.write(to: autosaveDraftURL(), options: [.atomic])
+        }
+    }
+
+    func restoreAutosavedDraft() {
+        let url = autosaveDraftURL()
+        guard let data = try? Data(contentsOf: url),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        isRestoringAutosave = true
+        applyConfigDictionary(config, autosaveAfterApply: false)
+        isRestoringAutosave = false
+    }
+
     func loadCourseIndex() {
         let url = courseIndexURL()
         guard let data = try? Data(contentsOf: url),
@@ -1843,6 +1892,7 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         guard let url = panel.url else { return }
         do {
             try applyConfigFile(url)
+            scheduleAutosave()
             showAlert("课程已打开", "已恢复课程配置：\n\(url.path)")
         } catch {
             showAlert("打开课程失败", "\(error)")
@@ -1869,7 +1919,7 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         updateCourseArchiveLabel()
     }
 
-    func applyConfigDictionary(_ config: [String: Any]) {
+    func applyConfigDictionary(_ config: [String: Any], autosaveAfterApply: Bool = true) {
         if let value = config["course_name"] as? String { courseField.stringValue = value }
         if let value = config["class_name"] as? String { classField.stringValue = value }
         if let value = config["term"] as? String { termField.stringValue = value }
@@ -1922,6 +1972,7 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         targetTable.reloadData()
         studentTable.reloadData()
         recalculateAndReload()
+        if autosaveAfterApply { scheduleAutosave() }
     }
 
     @objc func recalculateAndReload() {
@@ -2269,8 +2320,9 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         return NSError(domain: "GradeAppGeneration", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    func buildConfig() -> [String: Any] {
-        [
+    func buildConfig(includeBlankStudents: Bool = false) -> [String: Any] {
+        let savedStudents = includeBlankStudents ? students : validStudents()
+        return [
             "course_name": courseField.stringValue,
             "class_name": classField.stringValue,
             "term": termField.stringValue,
@@ -2281,8 +2333,13 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
             "question_types": questionTypes.map { ["name": $0.name, "count": $0.count, "points": $0.points] },
             "knowledge_points": knowledgeItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
             "target_points": targetItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
-            "students": validStudents().map { ["student_id": $0.studentId, "name": $0.name, "gender": $0.gender, "usual": $0.usual, "scores": $0.scores] }
+            "students": savedStudents.map { ["student_id": $0.studentId, "name": $0.name, "gender": $0.gender, "usual": $0.usual, "scores": $0.scores] }
         ]
+    }
+
+    func saveBeforeClosing() {
+        window?.makeFirstResponder(nil)
+        saveAutosavedDraft()
     }
 
     func showAlert(_ title: String, _ message: String) {
@@ -2317,7 +2374,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        controller?.saveBeforeClosing()
         return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        controller?.saveBeforeClosing()
+        return .terminateNow
     }
 }
 

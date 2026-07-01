@@ -128,6 +128,14 @@ AppKit 的 `NSStackView` 如果没有明确宽度和左对齐约束，控件会�
 
 本项目的 `.app` 内容签名和分享 zip 解压后的 App 可以通过 `codesign --verify --deep --strict`，但 Finder/LaunchServices 或 `hdiutil` 失败路径可能给 `.app` 根目录重新写入空的 `com.apple.FinderInfo`，使裸目录再次严格验签失败。打包脚本应在最终复制、压缩和尝试 dmg 后再次清理根目录 FinderInfo；验收时优先验证分享 zip 解压后的 App、桌面 App 实际启动窗口和内置后端读写能力，不要把可清理的 Finder 元数据误判为业务代码失败。
 
+### 桌面实际 App 和 release App 必须逐一验明
+
+用户反馈“桌面上的 App 没有新按钮”时，不能只看源码或 `release/mac`。本项目经常同时存在 `/Users/osmant/Desktop/学生一体化成绩系统.app`、`release/mac/学生一体化成绩系统.app`、旧备份 App 和安装镜像。验收时必须对用户实际双击的桌面 App 运行 `strings` 或 `shasum`，确认它包含新按钮文本或新逻辑标记；替换时先 `pkill -x GradeSystem`，备份旧桌面 App，再用 `ditto --norsrc --noextattr --noqtn` 复制 release App，最后递归清理 FinderInfo 并重新签名。
+
+### 成绩录入必须有独立自动保存草稿
+
+用户实际录入成绩时，不应要求先生成 Excel 或 Word 才保存。正式课程文件夹适合归档和共享，但日常输入需要本地自动草稿：macOS 写入 `~/Library/Application Support/学生一体化成绩系统/自动保存草稿.json`，Windows 写入 `%APPDATA%\学生一体化成绩系统\自动保存草稿.json`。自动保存应覆盖基本设置、题型、知识点、课程目标、学生信息、粘贴成绩、Excel 导入和表格单元格编辑；退出前要结束当前 field editor 并强制写一次。草稿保存应保留半输入学生行，正式 Excel/Word 生成仍只使用有效学生行。
+
 ### Windows 分享包要明确区分构建包和最终安装包
 
 在 macOS 上不能可靠地直接生成 Windows 11 的 `.exe` 或 Inno Setup 安装包。Mac 端可交付的是“Windows11 打包版”完整构建包，里面包含 `windows_app.py`、后端脚本、`scripts\build_windows_exe.bat`、`scripts\windows_installer.iss`、说明文档和 Windows 图标，但必须排除 macOS `.venv`、build 缓存和 macOS release 产物。验收时先在 Mac 上运行 `windows_app.py --self-test` 和解压包自检，真正的 `学生一体化成绩系统_Setup.exe` 必须在 Windows 11 电脑上运行打包脚本生成；如果安装了 Inno Setup 才会生成安装器，否则至少生成便携 zip。
