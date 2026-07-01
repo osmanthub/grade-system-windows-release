@@ -85,6 +85,8 @@ cat > "$APP_PATH/Contents/Info.plist" <<PLIST
     <string>10.15</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
 </dict>
 </plist>
 PLIST

@@ -700,6 +700,9 @@ class GradeWindowsApp(tk.Tk):
 
     def on_table_edit(self, tree: ttk.Treeview, item: str, column: str, value: str) -> None:
         row = int(item)
+        if "\t" in value or "\n" in value or "\r" in value:
+            if self.handle_pasted_block(tree, row, column, value):
+                return
         if tree is self.question_type_table and row < len(self.question_types):
             if column == "name":
                 self.question_types[row].name = value
@@ -746,6 +749,109 @@ class GradeWindowsApp(tk.Tk):
             self.reload_student_table()
             self.recalculate_and_reload()
             self.schedule_autosave()
+
+    def handle_pasted_block(self, tree: ttk.Treeview, start_row: int, start_column: str, value: str) -> bool:
+        rows = self.parse_clipboard_rows(value)
+        if not rows:
+            return False
+        columns = list(tree["columns"])
+        try:
+            start_column_index = columns.index(start_column)
+        except ValueError:
+            return False
+        first_question_index = next((index for index, col in enumerate(columns) if str(col).startswith("q:")), len(columns))
+        if tree is self.student_table and start_column_index <= first_question_index:
+            self.apply_clipboard_rows_to_students(rows, start_row=start_row)
+            self.student_count_var.set(str(len(self.students)))
+            self.reload_student_table()
+        else:
+            self.apply_clipboard_grid(rows, tree, start_row, start_column_index)
+            if tree is self.student_table:
+                self.reload_student_table()
+            elif tree is self.question_type_table:
+                self.apply_question_types()
+                return True
+            else:
+                self.reload_question_goal_tables()
+        self.recalculate_and_reload()
+        self.schedule_autosave()
+        return True
+
+    def apply_clipboard_rows_to_students(self, rows: list[list[str]], start_row: int = 0) -> None:
+        if not rows:
+            return
+        has_header = self.row_looks_like_header(rows[0])
+        data_rows = rows[1:] if has_header else rows
+        if not data_rows:
+            return
+        mapping = self.clipboard_mapping(rows[0]) if has_header else self.inferred_clipboard_mapping(data_rows[0])
+        parsed: list[StudentRow] = []
+        for parts in data_rows:
+            student = self.parse_clipboard_student(parts, mapping)
+            if student.student_id.strip() or student.name.strip():
+                parsed.append(student)
+        if not parsed:
+            return
+        required_count = max(len(self.students), start_row + len(parsed))
+        while len(self.students) < required_count:
+            self.students.append(StudentRow("", "", "", "", [""] * len(self.question_scores)))
+        for offset, student in enumerate(parsed):
+            self.students[start_row + offset] = student
+
+    def apply_clipboard_grid(self, rows: list[list[str]], tree: ttk.Treeview, start_row: int, start_column_index: int) -> None:
+        columns = list(tree["columns"])
+        for row_offset, parts in enumerate(rows):
+            target_row = start_row + row_offset
+            if target_row < 0 or target_row >= len(tree.get_children("")):
+                continue
+            target_column_index = start_column_index
+            for cell_value in parts:
+                while target_column_index < len(columns) and not self.is_editable_column(tree, columns[target_column_index]):
+                    target_column_index += 1
+                if target_column_index >= len(columns):
+                    break
+                self.update_model_value(tree, target_row, columns[target_column_index], cell_value)
+                target_column_index += 1
+
+    def is_editable_column(self, tree: ttk.Treeview, column: str) -> bool:
+        if isinstance(tree, EditableTreeview):
+            return column in tree.editable_columns
+        return False
+
+    def update_model_value(self, tree: ttk.Treeview, row: int, column: str, value: str) -> None:
+        if tree is self.question_type_table and row < len(self.question_types):
+            if column == "name":
+                self.question_types[row].name = value
+            elif column == "count":
+                self.question_types[row].count = max(int(score_value(value)), 0)
+            elif column == "points":
+                self.question_types[row].points = value
+        elif tree is self.knowledge_table and row < len(self.knowledge_items):
+            if column == "name":
+                self.knowledge_items[row].name = value
+            elif column == "question_ids":
+                self.knowledge_items[row].question_ids = value
+        elif tree is self.target_table and row < len(self.target_items):
+            if column == "name":
+                self.target_items[row].name = value
+            elif column == "question_ids":
+                self.target_items[row].question_ids = value
+        elif tree is self.student_table and row < len(self.students):
+            student = self.students[row]
+            if column == "student_id":
+                student.student_id = value
+            elif column == "name":
+                student.name = value
+            elif column == "gender":
+                student.gender = value
+            elif column == "usual":
+                student.usual = value
+            elif column.startswith("q:"):
+                qid = column[2:]
+                for index, question in enumerate(self.question_scores):
+                    if question["qid"] == qid and index < len(student.scores):
+                        student.scores[index] = value
+                        break
 
     def apply_student_count(self) -> None:
         self.rebuild_questions_and_students(reset_students=False)
@@ -851,20 +957,16 @@ class GradeWindowsApp(tk.Tk):
         rows = self.parse_clipboard_rows(text)
         if not rows:
             return
-        has_header = self.row_looks_like_header(rows[0])
-        data_rows = rows[1:] if has_header else rows
-        mapping = self.clipboard_mapping(rows[0]) if has_header else {"student_id": 0, "name": 1, "gender": 2, "usual": 3, "questions": [4 + i for i in range(len(self.question_scores))]}
-        parsed: list[StudentRow] = []
-        for parts in data_rows:
-            row = self.parse_clipboard_student(parts, mapping)
-            if row.student_id.strip() or row.name.strip():
-                parsed.append(row)
-        if parsed:
-            self.students = parsed
-            self.student_count_var.set(str(len(parsed)))
+        old_students = self.students
+        self.students = []
+        self.apply_clipboard_rows_to_students(rows, start_row=0)
+        if self.students:
+            self.student_count_var.set(str(len(self.students)))
             self.configure_student_table()
             self.recalculate_and_reload()
             self.schedule_autosave()
+        else:
+            self.students = old_students
 
     def parse_clipboard_rows(self, text: str) -> list[list[str]]:
         return [
@@ -883,6 +985,58 @@ class GradeWindowsApp(tk.Tk):
             if any(key in header for key in ("序号", "学号", "姓名", "性别", "平时", "期末", "总评")) or self.question_header_index(header) is not None:
                 hits += 1
         return hits >= 2
+
+    def inferred_clipboard_mapping(self, first_row: list[str]) -> dict:
+        has_leading_index = self.first_clipboard_column_looks_like_index(first_row)
+        base = 1 if has_leading_index else 0
+        if self.looks_like_gender(self.value_at(first_row, base + 2)):
+            student_id = base
+            name = base + 1
+            gender = base + 2
+        elif self.looks_like_gender(self.value_at(first_row, base + 1)):
+            student_id = None
+            name = base
+            gender = base + 1
+        else:
+            student_id = base
+            name = base + 1
+            gender = base + 2
+        usual = gender + 1
+        return {
+            "student_id": student_id,
+            "name": name,
+            "gender": gender,
+            "usual": usual,
+            "questions": [usual + 1 + i for i in range(len(self.question_scores))],
+        }
+
+    def first_clipboard_column_looks_like_index(self, row: list[str]) -> bool:
+        if len(row) < 4:
+            return False
+        first = self.value_at(row, 0)
+        if not first.isdigit() or not (0 < int(first) < 10000):
+            return False
+        if self.looks_like_gender(self.value_at(row, 3)):
+            return True
+        if self.looks_like_gender(self.value_at(row, 2)):
+            return True
+        second = self.value_at(row, 1)
+        third = self.value_at(row, 2)
+        return self.looks_like_student_id(second) and not self.looks_like_student_id(third)
+
+    def value_at(self, row: list[str], index: int) -> str:
+        return str(row[index]).strip() if 0 <= index < len(row) else ""
+
+    def looks_like_gender(self, value: str) -> bool:
+        normalized = self.normalized_header(value)
+        return normalized in {"男", "女", "m", "f", "male", "female"}
+
+    def looks_like_student_id(self, value: str) -> bool:
+        text = str(value).strip()
+        if len(text) < 4:
+            return False
+        digits = "".join(char for char in text if char.isdigit())
+        return len(digits) >= 4
 
     def clipboard_mapping(self, headers: list[str]) -> dict:
         mapping = {"student_id": None, "name": None, "gender": None, "usual": None, "questions": [None] * len(self.question_scores)}
@@ -1553,6 +1707,24 @@ def run_self_test() -> int:
         if imported.get("course_name") != "高等几何测试" or len(imported.get("students", [])) != 2:
             print("windows-app-self-test: workbook import mismatch")
             return 1
+
+        app = GradeWindowsApp()
+        app.withdraw()
+        app.question_scores = [{"qid": "Q1"}, {"qid": "Q2"}]
+        try:
+            mapping = app.inferred_clipboard_mapping(["1", "2026001", "张三", "男", "90", "2", "1.5"])
+            student = app.parse_clipboard_student(["1", "2026001", "张三", "男", "90", "2", "1.5"], mapping)
+            if student.student_id != "2026001" or student.name != "张三" or student.gender != "男" or student.usual != "90" or student.scores != ["2", "1.5"]:
+                print("windows-app-self-test: clipboard leading index mismatch")
+                return 1
+
+            mapping = app.inferred_clipboard_mapping(["1", "李四", "女", "88", "2", "2"])
+            student = app.parse_clipboard_student(["1", "李四", "女", "88", "2", "2"], mapping)
+            if student.student_id != "" or student.name != "李四" or student.gender != "女" or student.usual != "88" or student.scores != ["2", "2"]:
+                print("windows-app-self-test: clipboard name-first leading index mismatch")
+                return 1
+        finally:
+            app.destroy()
         print("windows-app-self-test: ok")
         return 0
 

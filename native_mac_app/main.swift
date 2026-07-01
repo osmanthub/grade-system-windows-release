@@ -1248,8 +1248,113 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             }
             return
         }
+        if handlePastedBlockIfNeeded(from: field, identifier: identifier) {
+            return
+        }
         updateModelFromField(field, identifier: identifier, reloadTables: !isNavigatingTableCell, refresh: !isNavigatingTableCell)
         scheduleAutosave()
+    }
+
+    func handlePastedBlockIfNeeded(from field: NSTextField, identifier: String) -> Bool {
+        let text = currentText(in: field)
+        guard text.contains("\t") || text.contains("\n") || text.contains("\r") else { return false }
+        let rows = parseClipboardRows(text)
+        guard !rows.isEmpty, let location = tableLocation(from: identifier) else { return false }
+
+        if location.table === studentTable, location.column <= firstQuestionColumnIndex() {
+            applyClipboardRowsToStudents(rows, startRow: location.row)
+        } else {
+            applyClipboardGrid(rows, to: location.table, startRow: location.row, startColumn: location.column)
+        }
+        location.table.reloadData()
+        if location.table === studentTable { studentCountField.stringValue = "\(students.count)" }
+        recalculateAndReload()
+        scheduleAutosave()
+        return true
+    }
+
+    func firstQuestionColumnIndex() -> Int {
+        studentTable.tableColumns.firstIndex { $0.identifier.rawValue.hasPrefix("q:") } ?? studentTable.numberOfColumns
+    }
+
+    func applyClipboardRowsToStudents(_ rows: [[String]], startRow: Int = 0) {
+        let parsed = parsedClipboardStudents(from: rows)
+        guard !parsed.isEmpty else { return }
+        let requiredCount = max(students.count, startRow + parsed.count)
+        if students.count < requiredCount {
+            students.append(contentsOf: (students.count..<requiredCount).map { _ in StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count)) })
+        }
+        for (offset, row) in parsed.enumerated() {
+            students[startRow + offset] = row
+        }
+    }
+
+    func parsedClipboardStudents(from rows: [[String]]) -> [StudentRow] {
+        guard !rows.isEmpty else { return [] }
+        let hasHeader = rowLooksLikeHeader(rows[0])
+        let dataRows = hasHeader ? Array(rows.dropFirst()) : rows
+        guard !dataRows.isEmpty else { return [] }
+        let mapping = hasHeader
+            ? clipboardColumnMapping(headers: rows[0])
+            : inferredClipboardMapping(firstRow: dataRows[0], questionCount: questionScores.count)
+        var parsed: [StudentRow] = []
+        for parts in dataRows {
+            let row = parseClipboardStudentRow(parts, mapping: mapping)
+            let hasIdentity = !row.studentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if hasIdentity { parsed.append(row) }
+        }
+        return parsed
+    }
+
+    func applyClipboardGrid(_ rows: [[String]], to table: NSTableView, startRow: Int, startColumn: Int) {
+        for (rowOffset, parts) in rows.enumerated() {
+            let targetRow = startRow + rowOffset
+            guard targetRow >= 0, targetRow < table.numberOfRows else { continue }
+            var targetColumn = startColumn
+            for value in parts {
+                while targetColumn < table.numberOfColumns, !isEditableTableCell(table, column: targetColumn) {
+                    targetColumn += 1
+                }
+                guard targetColumn < table.numberOfColumns else { break }
+                updateModelValue(value, in: table, row: targetRow, column: targetColumn)
+                targetColumn += 1
+            }
+        }
+    }
+
+    @discardableResult
+    func updateModelValue(_ value: String, in table: NSTableView, row: Int, column: Int) -> Bool {
+        guard row >= 0, column >= 0, column < table.numberOfColumns else { return false }
+        let col = table.tableColumns[column].identifier.rawValue
+        if table === questionTypeTable, row < questionTypes.count {
+            if col == "name" { questionTypes[row].name = value }
+            if col == "count" { questionTypes[row].count = Int(value) ?? questionTypes[row].count }
+            if col == "points" { questionTypes[row].points = value }
+            return true
+        }
+        if table === knowledgeTable, row < knowledgeItems.count {
+            if col == "name" { knowledgeItems[row].name = value }
+            if col == "questionIds" { knowledgeItems[row].questionIds = value }
+            return true
+        }
+        if table === targetTable, row < targetItems.count {
+            if col == "name" { targetItems[row].name = value }
+            if col == "questionIds" { targetItems[row].questionIds = value }
+            return true
+        }
+        if table === studentTable, row < students.count {
+            if col == "studentId" { students[row].studentId = value }
+            else if col == "name" { students[row].name = value }
+            else if col == "gender" { students[row].gender = value }
+            else if col == "usual" { students[row].usual = value }
+            else if col.hasPrefix("q:"),
+                    let idx = questionScores.firstIndex(where: { $0.qid == String(col.dropFirst(2)) }),
+                    idx < students[row].scores.count {
+                students[row].scores[idx] = value
+            }
+            return true
+        }
+        return false
     }
 
     @discardableResult
@@ -1626,25 +1731,19 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         guard let text = NSPasteboard.general.string(forType: .string) else { return }
         let rows = parseClipboardRows(text)
         guard !rows.isEmpty else { return }
-        var parsed: [StudentRow] = []
-        let firstRow = rows[0]
-        let hasHeader = rowLooksLikeHeader(firstRow)
-        let dataRows = hasHeader ? Array(rows.dropFirst()) : rows
-        let mapping = hasHeader
-            ? clipboardColumnMapping(headers: firstRow)
-            : ClipboardColumnMapping.simple(questionCount: questionScores.count, hasLeadingIndex: firstClipboardColumnLooksLikeIndex(firstRow))
-        for parts in dataRows {
-            let row = parseClipboardStudentRow(parts, mapping: mapping)
-            let hasIdentity = !row.studentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if hasIdentity { parsed.append(row) }
-        }
-        if !parsed.isEmpty {
-            students = parsed
-            studentCountField.stringValue = "\(parsed.count)"
+        let oldCount = students.count
+        let oldStudents = students
+        students = []
+        applyClipboardRowsToStudents(rows, startRow: 0)
+        if !students.isEmpty {
+            studentCountField.stringValue = "\(students.count)"
             configureStudentTable()
             studentTable.reloadData()
             recalculateAndReload()
             scheduleAutosave()
+        } else {
+            students = oldStudents
+            studentCountField.stringValue = "\(oldCount)"
         }
     }
 
@@ -1788,14 +1887,63 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         return headerHits.count >= 2
     }
 
-    func firstClipboardColumnLooksLikeIndex(_ row: [String]) -> Bool {
-        guard row.count >= 5, let first = row.first?.trimmingCharacters(in: .whitespacesAndNewlines), !first.isEmpty else {
-            return false
+    func inferredClipboardMapping(firstRow row: [String], questionCount: Int) -> ClipboardColumnMapping {
+        let hasLeadingIndex = firstClipboardColumnLooksLikeIndex(row)
+        let base = hasLeadingIndex ? 1 : 0
+        let genderColumn: Int
+        let nameColumn: Int
+        let studentIdColumn: Int?
+
+        if looksLikeGender(valueAt(row, base + 2)) {
+            studentIdColumn = base
+            nameColumn = base + 1
+            genderColumn = base + 2
+        } else if looksLikeGender(valueAt(row, base + 1)) {
+            studentIdColumn = nil
+            nameColumn = base
+            genderColumn = base + 1
+        } else {
+            studentIdColumn = base
+            nameColumn = base + 1
+            genderColumn = base + 2
         }
-        guard Int(first) != nil else { return false }
-        let second = row.indices.contains(1) ? row[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        let fourth = row.indices.contains(3) ? row[3].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        return second.count >= 4 || fourth == "男" || fourth == "女"
+
+        let usualColumn = genderColumn + 1
+        return ClipboardColumnMapping(
+            studentId: studentIdColumn,
+            name: nameColumn,
+            gender: genderColumn,
+            usual: usualColumn,
+            questions: (0..<questionCount).map { usualColumn + 1 + $0 }
+        )
+    }
+
+    func firstClipboardColumnLooksLikeIndex(_ row: [String]) -> Bool {
+        guard row.count >= 4 else { return false }
+        let first = valueAt(row, 0)
+        guard let number = Int(first), number > 0, number < 10000 else { return false }
+        if looksLikeGender(valueAt(row, 3)) { return true }
+        if looksLikeGender(valueAt(row, 2)) { return true }
+        let second = valueAt(row, 1)
+        let third = valueAt(row, 2)
+        return looksLikeStudentId(second) && !looksLikeStudentId(third)
+    }
+
+    func valueAt(_ row: [String], _ index: Int) -> String {
+        guard index >= 0, index < row.count else { return "" }
+        return row[index].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func looksLikeGender(_ value: String) -> Bool {
+        let normalized = normalizedHeader(value)
+        return normalized == "男" || normalized == "女" || normalized == "m" || normalized == "f" || normalized == "male" || normalized == "female"
+    }
+
+    func looksLikeStudentId(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4 else { return false }
+        let digits = trimmed.filter { $0.isNumber }
+        return digits.count >= 4
     }
 
     func clipboardColumnMapping(headers: [String]) -> ClipboardColumnMapping {
@@ -2278,6 +2426,7 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
             }
             studentCountField.stringValue = "\(students.count)"
         }
+        repairPastedBlockStudentRowsIfNeeded()
         configureStudentTable()
         questionTypeTable.reloadData()
         knowledgeTable.reloadData()
@@ -2285,6 +2434,29 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         studentTable.reloadData()
         recalculateAndReload()
         if autosaveAfterApply { scheduleAutosave() }
+    }
+
+    func repairPastedBlockStudentRowsIfNeeded() {
+        var repaired: [StudentRow] = []
+        var changed = false
+        for student in students {
+            if student.studentId.contains("\t") || student.studentId.contains("\n") || student.studentId.contains("\r") {
+                let rows = parseClipboardRows(student.studentId)
+                let parsed = parsedClipboardStudents(from: rows)
+                if !parsed.isEmpty {
+                    repaired.append(contentsOf: parsed)
+                    changed = true
+                } else {
+                    repaired.append(student)
+                }
+            } else {
+                repaired.append(student)
+            }
+        }
+        if changed {
+            students = repaired
+            studentCountField.stringValue = "\(students.count)"
+        }
     }
 
     @objc func recalculateAndReload() {
@@ -2676,12 +2848,31 @@ extension Double {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: MainWindowController?
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        let windowController = MainWindowController()
-        controller = windowController
-        windowController.showWindow(nil)
-        windowController.window?.makeKeyAndOrderFront(nil)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        showMainWindow()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return true
+    }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+        true
+    }
+
+    func showMainWindow() {
+        NSApp.setActivationPolicy(.regular)
+        if controller == nil {
+            controller = MainWindowController()
+        }
+        controller?.showWindow(nil)
+        controller?.window?.makeKeyAndOrderFront(nil)
+        controller?.window?.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -2747,6 +2938,32 @@ func runNavigationSelfTest() -> Int {
         return 1
     }
 
+    controller.questionScores = [
+        (qid: "Q1", typeName: "选择题", maxScore: 2),
+        (qid: "Q2", typeName: "选择题", maxScore: 2)
+    ]
+    let indexedMapping = controller.inferredClipboardMapping(firstRow: ["1", "2026001", "张三", "男", "90", "2", "1.5"], questionCount: controller.questionScores.count)
+    let indexedStudent = controller.parseClipboardStudentRow(["1", "2026001", "张三", "男", "90", "2", "1.5"], mapping: indexedMapping)
+    guard indexedStudent.studentId == "2026001",
+          indexedStudent.name == "张三",
+          indexedStudent.gender == "男",
+          indexedStudent.usual == "90",
+          indexedStudent.scores == ["2", "1.5"] else {
+        print("navigation-test: clipboard leading index mismatch")
+        return 1
+    }
+
+    let nameFirstMapping = controller.inferredClipboardMapping(firstRow: ["1", "李四", "女", "88", "2", "2"], questionCount: controller.questionScores.count)
+    let nameFirstStudent = controller.parseClipboardStudentRow(["1", "李四", "女", "88", "2", "2"], mapping: nameFirstMapping)
+    guard nameFirstStudent.studentId.isEmpty,
+          nameFirstStudent.name == "李四",
+          nameFirstStudent.gender == "女",
+          nameFirstStudent.usual == "88",
+          nameFirstStudent.scores == ["2", "2"] else {
+        print("navigation-test: clipboard name-first leading index mismatch")
+        return 1
+    }
+
     print("navigation-test: ok")
     return 0
 }
@@ -2758,5 +2975,9 @@ exit(Int32(runNavigationSelfTest()))
 #else
 let delegate = AppDelegate()
 app.delegate = delegate
+delegate.showMainWindow()
+DispatchQueue.main.async {
+    delegate.showMainWindow()
+}
 app.run()
 #endif
