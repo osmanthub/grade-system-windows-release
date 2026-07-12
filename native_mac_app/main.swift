@@ -1,6 +1,31 @@
 import AppKit
 import Foundation
+import PDFKit
 import UniformTypeIdentifiers
+
+enum ScoreEntryScale: String {
+    case compact
+    case standard
+    case enlarged
+
+    var rowHeight: CGFloat { self == .compact ? 28 : self == .standard ? 34 : 42 }
+    var questionColumnWidth: CGFloat { self == .compact ? 70 : self == .standard ? 82 : 104 }
+    var inputFontSize: CGFloat { self == .compact ? 12 : self == .standard ? 13 : 15 }
+    var tableHeight: CGFloat { self == .compact ? 480 : self == .standard ? 600 : 720 }
+}
+
+enum PDFPreviewKind {
+    case statistics
+    case attainment
+
+    var fileSuffix: String {
+        self == .statistics ? "成绩统计报告预览" : "课程目标达成度分析预览"
+    }
+
+    var title: String {
+        self == .statistics ? "成绩统计报告 PDF 预览" : "课程目标达成度分析 PDF 预览"
+    }
+}
 
 struct QuestionType {
     var name: String
@@ -401,12 +426,18 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     var isUpdatingSubjectPopup = false
     var autosaveWorkItem: DispatchWorkItem?
     var isRestoringAutosave = false
+    var scoreEntryScale: ScoreEntryScale = .standard
+    var studentTableHeightConstraint: NSLayoutConstraint?
+    var pdfPreviewWindow: NSWindow?
 
     let subjectPopup = NSPopUpButton()
     let questionTypeTable = NSTableView()
     let knowledgeTable = NSTableView()
     let targetTable = NSTableView()
     let studentTable = NSTableView()
+    let studentTableScroll = NSScrollView()
+    let saveStatusLabel = NSTextField(labelWithString: "自动保存已就绪")
+    let scoreEntryScaleControl = NSSegmentedControl(labels: ["紧凑", "标准", "放大"], trackingMode: .selectOne, target: nil, action: nil)
     var isNavigatingTableCell = false
 
     var basicSettingFields: [NavigableFormTextField] {
@@ -493,16 +524,15 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         newButton.translatesAutoresizingMaskIntoConstraints = false
         saveButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let hint = NSTextField(labelWithString: "切换科目前会自动保存当前科目。")
-        hint.font = NSFont.systemFont(ofSize: 12)
-        hint.textColor = .secondaryLabelColor
-        hint.translatesAutoresizingMaskIntoConstraints = false
+        saveStatusLabel.font = NSFont.systemFont(ofSize: 12)
+        saveStatusLabel.textColor = .secondaryLabelColor
+        saveStatusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         container.addSubview(label)
         container.addSubview(subjectPopup)
         container.addSubview(newButton)
         container.addSubview(saveButton)
-        container.addSubview(hint)
+        container.addSubview(saveStatusLabel)
 
         NSLayoutConstraint.activate([
             container.heightAnchor.constraint(equalToConstant: 44),
@@ -515,9 +545,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             newButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
             saveButton.leadingAnchor.constraint(equalTo: newButton.trailingAnchor, constant: 8),
             saveButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            hint.leadingAnchor.constraint(equalTo: saveButton.trailingAnchor, constant: 12),
-            hint.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -14),
-            hint.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+            saveStatusLabel.leadingAnchor.constraint(equalTo: saveButton.trailingAnchor, constant: 12),
+            saveStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -14),
+            saveStatusLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor)
         ])
         return container
     }
@@ -921,11 +951,26 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             actionButton("新增学生", action: #selector(addStudent)),
             actionButton("删除学生", action: #selector(deleteStudent)),
             actionButton("重新计算", action: #selector(recalculateAndReload), tooltip: "刷新期末分、总评分、题型总分和预览统计。"),
-            actionButton("从剪贴板粘贴成绩", action: #selector(pasteStudentsFromClipboard), primary: true, tooltip: "从 Excel 或表格软件复制多行学生成绩后，可直接粘贴。"),
+            actionButton("批量导入学生信息", action: #selector(importStudentsFromClipboard), primary: true, tooltip: "从 Excel 复制学生信息后，先预览新增和匹配结果，再确认导入。")
+        ]))
+        stack.addArrangedSubview(alignedButtonRow([
             actionButton("选择输出文件夹", action: #selector(chooseOutputDirectory), tooltip: "选择当前成绩 Excel 和报告保存位置。"),
             actionButton("导出当前成绩到 Excel", action: #selector(exportScoresToExcel), primary: true, tooltip: "把当前学生成绩保存为 Excel 到指定输出文件夹。"),
             actionButton("从 Excel 同步成绩", action: #selector(importFromExcelWorkbook), tooltip: "从已经生成并修改过的 Excel 成绩工作簿读回 App。")
         ]))
+
+        scoreEntryScaleControl.selectedSegment = 1
+        scoreEntryScaleControl.target = self
+        scoreEntryScaleControl.action = #selector(scoreEntryScaleChanged)
+        scoreEntryScaleControl.controlSize = .small
+        let scaleLabel = NSTextField(labelWithString: "录入显示")
+        scaleLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let scaleRow = NSStackView(views: [scaleLabel, scoreEntryScaleControl, NSView()])
+        scaleRow.orientation = .horizontal
+        scaleRow.spacing = 10
+        scaleRow.alignment = .centerY
+        scaleRow.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        stack.addArrangedSubview(scaleRow)
 
         let outputHint = NSTextField(wrappingLabelWithString: "导出的 Excel 会保存到“基本设置”中的输出目录；在 Excel 中修改并保存后，可点击“从 Excel 同步成绩”读回系统。")
         outputHint.font = NSFont.systemFont(ofSize: 12)
@@ -933,8 +978,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         stack.addArrangedSubview(outputHint)
 
         configureStudentTable()
-        stack.addArrangedSubview(sectionBox("学生成绩表", scroll(studentTable, height: 560, width: sectionBodyWidth)))
-        let hint = NSTextField(wrappingLabelWithString: "序号、期末成绩、总评成绩、各题型总分自动计算；学号、姓名、性别、平时成绩和每道题得分为人工录入列。")
+        configureStudentTableScroll()
+        stack.addArrangedSubview(sectionBox("学生成绩表", studentTableScroll))
+        let hint = NSTextField(wrappingLabelWithString: "可拖动表头边界调整列宽；“紧凑、标准、放大”会同步调整行高、字体和题目列宽。序号、期末成绩、总评成绩和题型总分自动计算。")
         hint.font = NSFont.systemFont(ofSize: 12)
         hint.textColor = .secondaryLabelColor
         stack.addArrangedSubview(hint)
@@ -966,6 +1012,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         stack.addArrangedSubview(note)
         stack.addArrangedSubview(alignedButtonRow([
             actionButton("刷新统计预览", action: #selector(recalculateAndReload)),
+            actionButton("生成统计 PDF 预览", action: #selector(previewStatisticsPDF)),
             actionButton("生成 Excel 成绩统计报告", action: #selector(generateGradeStatisticsReport), primary: true)
         ]))
         recalculateAndReload()
@@ -989,6 +1036,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         stack.addArrangedSubview(note)
         stack.addArrangedSubview(alignedButtonRow([
             actionButton("刷新达成度预览", action: #selector(recalculateAndReload)),
+            actionButton("生成达成度 PDF 预览", action: #selector(previewAttainmentPDF)),
             actionButton("生成 Word 课程目标达成度分析报告", action: #selector(generateAttainmentReport), primary: true)
         ]))
         recalculateAndReload()
@@ -1027,19 +1075,19 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         for item in fixed {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(item.0))
             col.title = item.1
-            col.width = item.2
+            col.width = item.0 == "studentId" || item.0 == "name" ? max(item.2, scoreEntryScale.questionColumnWidth + 18) : item.2
             studentTable.addTableColumn(col)
         }
         for typeName in questionTypes.map({ $0.name }) {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("type:\(typeName)"))
             col.title = "\(typeName)总分"
-            col.width = 95
+            col.width = max(95, scoreEntryScale.questionColumnWidth + 10)
             studentTable.addTableColumn(col)
         }
         for question in questionScores {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("q:\(question.qid)"))
             col.title = "\(question.qid)(\(question.maxScore.clean))"
-            col.width = 76
+            col.width = scoreEntryScale.questionColumnWidth
             studentTable.addTableColumn(col)
         }
         studentTable.dataSource = self
@@ -1047,7 +1095,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     func applyTableAppearance(_ table: NSTableView) {
-        table.rowHeight = 34
+        table.rowHeight = table === studentTable ? scoreEntryScale.rowHeight : 34
         table.intercellSpacing = NSSize(width: 1, height: 1)
         table.usesAlternatingRowBackgroundColors = false
         table.gridStyleMask = [.solidHorizontalGridLineMask, .solidVerticalGridLineMask]
@@ -1057,6 +1105,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         table.allowsEmptySelection = true
         table.allowsMultipleSelection = false
         table.allowsColumnReordering = false
+        table.allowsColumnResizing = true
+        table.columnAutoresizingStyle = .noColumnAutoresizing
         if #available(macOS 11.0, *) {
             table.style = .inset
         }
@@ -1078,6 +1128,35 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             scroll.widthAnchor.constraint(equalToConstant: width).isActive = true
         }
         return scroll
+    }
+
+    func configureStudentTableScroll() {
+        if studentTableScroll.documentView !== studentTable {
+            studentTableScroll.documentView = studentTable
+            studentTableScroll.hasVerticalScroller = true
+            studentTableScroll.hasHorizontalScroller = true
+            studentTableScroll.drawsBackground = true
+            studentTableScroll.backgroundColor = AppTheme.panelBackground
+            studentTableScroll.borderType = .noBorder
+            studentTableScroll.contentView.drawsBackground = true
+            studentTableScroll.contentView.backgroundColor = AppTheme.panelBackground
+            studentTableScroll.autohidesScrollers = false
+            studentTableScroll.widthAnchor.constraint(equalToConstant: sectionBodyWidth).isActive = true
+            studentTableHeightConstraint = studentTableScroll.heightAnchor.constraint(equalToConstant: scoreEntryScale.tableHeight)
+            studentTableHeightConstraint?.isActive = true
+        }
+    }
+
+    @objc func scoreEntryScaleChanged() {
+        switch scoreEntryScaleControl.selectedSegment {
+        case 0: scoreEntryScale = .compact
+        case 2: scoreEntryScale = .enlarged
+        default: scoreEntryScale = .standard
+        }
+        studentTableHeightConstraint?.constant = scoreEntryScale.tableHeight
+        configureStudentTable()
+        studentTable.reloadData()
+        scheduleAutosave()
     }
 
     func rebuildQuestionsAndStudents(resetStudents: Bool) {
@@ -1137,7 +1216,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         cell.backgroundColor = .clear
         cell.delegate = self
         cell.navigationDelegate = self
-        cell.font = NSFont.systemFont(ofSize: 13)
+        cell.font = NSFont.systemFont(ofSize: tableView === studentTable ? scoreEntryScale.inputFontSize : 13)
         cell.focusRingType = .default
         cell.alignment = .left
         cell.identifier = NSUserInterfaceItemIdentifier("\(ObjectIdentifier(tableView).hashValue)|\(row)|\(id)")
@@ -1168,10 +1247,10 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             let student = students[row]
             let editable = isEditableStudentColumn(id)
             styleTableInputCell(cell, editable: editable)
+            cell.font = editable
+                ? NSFont.systemFont(ofSize: scoreEntryScale.inputFontSize)
+                : NSFont.monospacedDigitSystemFont(ofSize: scoreEntryScale.inputFontSize, weight: .regular)
             cell.textColor = cell.isEditable ? .controlTextColor : .secondaryLabelColor
-            if !cell.isEditable {
-                cell.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-            }
             cell.stringValue = studentValue(student, column: id, row: row)
             return paddedCell(cell)
         }
@@ -1262,7 +1341,12 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         guard !rows.isEmpty, let location = tableLocation(from: identifier) else { return false }
 
         if location.table === studentTable, location.column <= firstQuestionColumnIndex() {
-            applyClipboardRowsToStudents(rows, startRow: location.row)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.studentTable.reloadData()
+                self.presentStudentImportReview(for: text)
+            }
+            return true
         } else {
             applyClipboardGrid(rows, to: location.table, startRow: location.row, startColumn: location.column)
         }
@@ -1727,23 +1811,97 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         tableView.scrollRowToVisible(nextRow)
     }
 
-    @objc func pasteStudentsFromClipboard() {
-        guard let text = NSPasteboard.general.string(forType: .string) else { return }
-        let rows = parseClipboardRows(text)
-        guard !rows.isEmpty else { return }
-        let oldCount = students.count
-        let oldStudents = students
-        students = []
-        applyClipboardRowsToStudents(rows, startRow: 0)
-        if !students.isEmpty {
-            studentCountField.stringValue = "\(students.count)"
-            configureStudentTable()
-            studentTable.reloadData()
-            recalculateAndReload()
-            scheduleAutosave()
-        } else {
-            students = oldStudents
-            studentCountField.stringValue = "\(oldCount)"
+    @objc func importStudentsFromClipboard() {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            showAlert("未检测到学生信息", "请先在 Excel、Numbers 或 WPS 中复制包含“学号、姓名、性别”的学生信息。")
+            return
+        }
+        presentStudentImportReview(for: text)
+    }
+
+    func presentStudentImportReview(for text: String) {
+        do {
+            let plan = try runStudentImportPlan(text: text)
+            let summary = plan["summary"] as? [String: Any] ?? [:]
+            let preview = (plan["preview"] as? [[String: Any]] ?? []).prefix(8).map { row in
+                let status = row["status"] as? String ?? ""
+                let id = row["student_id"] as? String ?? ""
+                let name = row["name"] as? String ?? ""
+                return "\(status)  \(id)  \(name)"
+            }.joined(separator: "\n")
+            let alert = NSAlert()
+            alert.messageText = "确认批量导入学生信息"
+            alert.informativeText = "匹配更新：\(summary["matched"] as? Int ?? 0) 人；新增：\(summary["new"] as? Int ?? 0) 人；跳过：\(summary["skipped"] as? Int ?? 0) 行。\n\n\(preview.isEmpty ? "没有可导入的有效学生。" : preview)\n\n确认后会保留已有学生的平时分和题目成绩；导入前会自动保留一份本课程快照。"
+            alert.addButton(withTitle: "确认导入")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            applyStudentImportPlan(plan)
+        } catch {
+            showAlert("学生信息未导入", "\(error.localizedDescription)\n\n现有学生成绩没有改变。")
+        }
+    }
+
+    func runStudentImportPlan(text: String) throws -> [String: Any] {
+        let payload: [String: Any] = [
+            "text": text,
+            "existing_students": students.map { ["student_id": $0.studentId, "name": $0.name, "gender": $0.gender, "usual": $0.usual, "scores": $0.scores] },
+            "question_ids": questionScores.map(\.qid)
+        ]
+        let configURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("student_import_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: configURL) }
+        try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]).write(to: configURL, options: [.atomic])
+
+        if let backendExecutable = findBackendExecutable() {
+            return try runBackendExecutable(backendExecutable, arguments: ["plan-students", configURL.path], currentDirectory: backendExecutable.deletingLastPathComponent())
+        }
+        guard let plannerURL = findProjectFile("student_import_plan.py") else {
+            throw generationError("找不到学生信息导入模块。请使用完整的新版应用包。")
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: pythonPath(near: plannerURL))
+        process.arguments = [plannerURL.path, configURL.path]
+        process.currentDirectoryURL = plannerURL.deletingLastPathComponent()
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        process.waitUntilExit()
+        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        guard process.terminationStatus == 0,
+              let data = output.data(using: .utf8),
+              let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              result["ok"] as? Bool == true else {
+            throw generationError(output.isEmpty ? "学生信息预览失败。" : output)
+        }
+        return result
+    }
+
+    func applyStudentImportPlan(_ plan: [String: Any]) {
+        guard let importedStudents = plan["students"] as? [[String: Any]] else {
+            showAlert("学生信息未导入", "导入预览数据不完整，现有成绩没有改变。")
+            return
+        }
+        saveImportSnapshot()
+        students = decodeStudents(importedStudents)
+        studentCountField.stringValue = "\(students.count)"
+        configureStudentTable()
+        studentTable.reloadData()
+        recalculateAndReload()
+        flushAndSaveCurrentSubject(reason: "学生信息批量导入完成")
+    }
+
+    func decodeStudents(_ items: [[String: Any]]) -> [StudentRow] {
+        items.map { item in
+            let rawScores = item["scores"] as? [String] ?? []
+            var scores = Array(repeating: "", count: questionScores.count)
+            for index in 0..<min(scores.count, rawScores.count) { scores[index] = rawScores[index] }
+            return StudentRow(
+                studentId: item["student_id"] as? String ?? "",
+                name: item["name"] as? String ?? "",
+                gender: item["gender"] as? String ?? "",
+                usual: item["usual"] as? String ?? "",
+                scores: scores
+            )
         }
     }
 
@@ -1761,8 +1919,10 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         if panel.runModal() != .OK { return }
         guard let url = panel.url else { return }
         do {
+            saveImportSnapshot()
             let imported = try runWorkbookImport(url)
             applyImportedWorkbook(imported)
+            flushAndSaveCurrentSubject(reason: "Excel 同步完成")
             showAlert("Excel 成绩已同步到 App", "已读取：\n\(url.path)\n\n现在可以在 App 中继续修改，或直接重新生成统计报告和 Word 达成度报告。")
         } catch {
             showAlert("Excel 同步失败", "\(error)")
@@ -2061,6 +2221,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     func scheduleAutosave() {
         if isRestoringAutosave { return }
+        saveStatusLabel.stringValue = "正在自动保存..."
         autosaveWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             self?.saveAutosavedDraft()
@@ -2075,12 +2236,34 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         var config = buildConfig(includeBlankStudents: true)
         config["autosaved_at"] = ISO8601DateFormatter().string(from: Date())
         config["subject_id"] = currentSubjectID
+        var saved = false
         if let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted]) {
-            try? data.write(to: autosaveDraftURL(), options: [.atomic])
+            do {
+                try data.write(to: autosaveDraftURL(), options: [.atomic])
+                saved = true
+            } catch {
+                saved = false
+            }
         }
         upsertSubjectDraft(id: currentSubjectID, name: subjectDisplayName(from: config), updatedAt: config["autosaved_at"] as? String ?? "")
         saveSubjectIndex()
         updateSubjectPopup()
+        let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        saveStatusLabel.stringValue = saved ? "已自动保存 \(time)" : "自动保存失败，请点击“保存当前科目”重试"
+    }
+
+    func flushAndSaveCurrentSubject(reason: String) {
+        window?.makeFirstResponder(nil)
+        saveAutosavedDraft()
+    }
+
+    func saveImportSnapshot() {
+        flushAndSaveCurrentSubject(reason: "导入前")
+        let directory = subjectDraftDirectory().appendingPathComponent("导入前备份", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let destination = directory.appendingPathComponent("\(sanitizedSubjectID(currentSubjectID))_\(stamp).json")
+        try? FileManager.default.copyItem(at: autosaveDraftURL(), to: destination)
     }
 
     func restoreAutosavedDraft() {
@@ -2182,19 +2365,17 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         if isUpdatingSubjectPopup { return }
         guard let selectedID = subjectPopup.selectedItem?.representedObject as? String,
               selectedID != currentSubjectID else { return }
-        saveAutosavedDraft()
+        flushAndSaveCurrentSubject(reason: "切换科目")
         loadSubjectDraft(id: selectedID)
     }
 
     @objc func saveCurrentSubjectNow() {
-        window?.makeFirstResponder(nil)
-        saveAutosavedDraft()
+        flushAndSaveCurrentSubject(reason: "手动保存")
         showAlert("当前科目已保存", "已保存：\(subjectDisplayName())")
     }
 
     @objc func createNewSubject() {
-        window?.makeFirstResponder(nil)
-        saveAutosavedDraft()
+        flushAndSaveCurrentSubject(reason: "新建科目前")
         currentSubjectID = "subject-\(UUID().uuidString)"
         resetForNewSubject()
         saveAutosavedDraft()
@@ -2388,6 +2569,11 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         if let value = config["usual_weight"] as? Double { usualWeightField.stringValue = String(format: "%.2f", value) }
         if let value = config["final_weight"] as? Double { finalWeightField.stringValue = String(format: "%.2f", value) }
         if let value = config["output_dir"] as? String { outputField.stringValue = value }
+        if let rawScale = config["score_entry_scale"] as? String, let savedScale = ScoreEntryScale(rawValue: rawScale) {
+            scoreEntryScale = savedScale
+            scoreEntryScaleControl.selectedSegment = savedScale == .compact ? 0 : savedScale == .enlarged ? 2 : 1
+            studentTableHeightConstraint?.constant = savedScale.tableHeight
+        }
 
         if let items = config["question_types"] as? [[String: Any]], !items.isEmpty {
             questionTypes = items.compactMap { item in
@@ -2632,8 +2818,78 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         generateReportProducts(focus: "docx")
     }
 
+    @objc func previewStatisticsPDF() {
+        generateAndPresentPDFPreview(kind: .statistics)
+    }
+
+    @objc func previewAttainmentPDF() {
+        generateAndPresentPDFPreview(kind: .attainment)
+    }
+
+    func generateAndPresentPDFPreview(kind: PDFPreviewKind) {
+        do {
+            flushAndSaveCurrentSubject(reason: "生成 PDF 预览前")
+            recalculateAndReload()
+            let result = try runBackendGeneration()
+            rememberCourseRecord(from: result)
+            guard let courseDir = result["course_dir"] as? String, !courseDir.isEmpty else {
+                throw generationError("未能创建当前课程的输出文件夹。")
+            }
+            let baseName = safePreviewFilename(courseField.stringValue)
+            let destination = URL(fileURLWithPath: courseDir, isDirectory: true).appendingPathComponent("\(baseName)_\(kind.fileSuffix).pdf")
+            let content = kind == .statistics ? gradeSummaryText.string : attainmentSummaryText.string
+            try renderPDFPreview(title: kind.title, content: content, destination: destination)
+            presentPDFPreview(at: destination, title: kind.title)
+        } catch {
+            showAlert("PDF 预览生成失败", "\(error.localizedDescription)")
+        }
+    }
+
+    func safePreviewFilename(_ text: String) -> String {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+        return cleaned.isEmpty ? "未命名课程" : cleaned
+    }
+
+    func renderPDFPreview(title: String, content: String, destination: URL) throws {
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 760, height: 980))
+        textView.isEditable = false
+        textView.drawsBackground = true
+        textView.backgroundColor = .white
+        textView.font = NSFont.systemFont(ofSize: 13)
+        textView.textColor = .black
+        textView.textContainerInset = NSSize(width: 34, height: 34)
+        textView.string = "\(title)\n\n\(content)\n\n生成时间：\(DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .medium))"
+        let data = textView.dataWithPDF(inside: textView.bounds)
+        guard !data.isEmpty else { throw generationError("PDF 内容为空。") }
+        try data.write(to: destination, options: [.atomic])
+    }
+
+    func presentPDFPreview(at url: URL, title: String) {
+        guard let document = PDFDocument(url: url) else {
+            showAlert("PDF 预览失败", "无法打开生成的 PDF：\n\(url.path)")
+            return
+        }
+        let pdfView = PDFView(frame: NSRect(x: 0, y: 0, width: 900, height: 680))
+        pdfView.document = document
+        pdfView.autoScales = true
+        let previewWindow = NSWindow(
+            contentRect: pdfView.bounds,
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        previewWindow.title = title
+        previewWindow.minSize = NSSize(width: 640, height: 480)
+        previewWindow.contentView = pdfView
+        pdfPreviewWindow = previewWindow
+        window?.beginSheet(previewWindow)
+    }
+
     func generateReportProducts(focus: String) {
         do {
+            flushAndSaveCurrentSubject(reason: "生成报告前")
             recalculateAndReload()
             let result = try runBackendGeneration()
             rememberCourseRecord(from: result)
@@ -2814,6 +3070,7 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
             "usual_weight": Double(usualWeightField.stringValue) ?? 0.3,
             "final_weight": Double(finalWeightField.stringValue) ?? 0.7,
             "output_dir": outputField.stringValue,
+            "score_entry_scale": scoreEntryScale.rawValue,
             "question_types": questionTypes.map { ["name": $0.name, "count": $0.count, "points": $0.points] },
             "knowledge_points": knowledgeItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
             "target_points": targetItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
@@ -2890,6 +3147,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #if TEST_NAVIGATION
 func runNavigationSelfTest() -> Int {
     let controller = MainWindowController()
+    guard ScoreEntryScale.enlarged.rowHeight > ScoreEntryScale.standard.rowHeight,
+          ScoreEntryScale.enlarged.questionColumnWidth > ScoreEntryScale.standard.questionColumnWidth else {
+        print("navigation-test: score entry scale configuration is invalid")
+        return 1
+    }
+    guard PDFPreviewKind.statistics.fileSuffix == "成绩统计报告预览" else {
+        print("navigation-test: PDF preview kind is invalid")
+        return 1
+    }
     controller.window?.makeKeyAndOrderFront(nil)
     controller.configureStudentTable()
     guard let indexColumn = controller.studentTable.tableColumns.firstIndex(where: { $0.identifier.rawValue == "index" }),

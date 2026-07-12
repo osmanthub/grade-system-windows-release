@@ -22,3 +22,7 @@ WINDOWS_RUN_LOG.txt
 *.tmp
 *.bak
 ~$*
+
+# Local recovery copies may contain real student data or prior application bundles.
+data/user_data_backups/
+data/app_backups/
