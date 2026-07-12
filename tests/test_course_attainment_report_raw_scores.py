@@ -22,16 +22,16 @@ class CourseAttainmentRawScoresTests(unittest.TestCase):
                 "usual_weight": 0.3,
                 "final_weight": 0.7,
                 "output_dir": str(root),
-                "question_types": [{"name": "选择题", "count": 10, "points": "2"}],
-                "knowledge_points": [{"name": "知识点", "question_ids": "Q1-Q10"}],
-                "target_points": [{"name": "课程目标1", "question_ids": "Q1-Q10"}],
+                "question_types": [{"name": "选择题", "count": 16, "points": "2"}],
+                "knowledge_points": [{"name": "知识点", "question_ids": "Q1-Q16"}],
+                "target_points": [{"name": "课程目标1", "question_ids": "Q1-Q16"}],
                 "students": [
                     {
                         "student_id": "T001",
                         "name": "测试学生",
                         "gender": "女",
                         "usual": "90",
-                        "scores": [str(index) for index in range(1, 11)],
+                        "scores": [str(index) for index in range(1, 17)],
                     }
                 ],
             }
@@ -48,22 +48,24 @@ class CourseAttainmentRawScoresTests(unittest.TestCase):
             headers = [cell.text.strip() for table in document.tables for cell in table.rows[0].cells]
             values = [cell.text.strip() for table in document.tables for row in table.rows[1:] for cell in row.cells]
 
-            self.assertEqual(2, len(question_tables))
-            for table in question_tables:
-                table_headers = [cell.text.strip() for cell in table.rows[0].cells]
-                self.assertIn("平时成绩", table_headers)
-                self.assertIn("期末成绩", table_headers)
-                self.assertIn("总评成绩", table_headers)
-                header_runs = [
-                    run
-                    for cell in table.rows[0].cells
-                    for run in cell.paragraphs[0].runs
-                    if run.text
-                ]
-                self.assertTrue(all(run.font.size.pt == 6.5 for run in header_runs))
+            self.assertEqual(1, len(question_tables))
+            table = question_tables[0]
+            table_headers = [cell.text.strip() for cell in table.rows[0].cells]
+            self.assertIn("平时成绩", table_headers)
+            self.assertIn("期末成绩", table_headers)
+            self.assertIn("总评成绩", table_headers)
+            self.assertIn("Q16", table_headers)
+            self.assertEqual(2, len(table.rows))
+            header_runs = [
+                run
+                for cell in table.rows[0].cells
+                for run in cell.paragraphs[0].runs
+                if run.text
+            ]
+            self.assertTrue(all(run.font.size.pt <= 6.5 for run in header_runs))
             self.assertIn("Q1", headers)
-            self.assertIn("Q10", headers)
-            self.assertIn("10", values)
+            self.assertIn("Q16", headers)
+            self.assertIn("16", values)
             self.assertTrue(all(section.page_width > section.page_height for section in document.sections[1:]))
 
 

@@ -284,53 +284,93 @@ def set_cell_text(cell, text: str, bold: bool = False, font_size: float = 10.5) 
     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
 
 
-def add_table(doc: Document, headers: list[str], rows: list[list[str]], font_size: float = 10.5) -> None:
+def set_cell_width(cell, width_inches: float) -> None:
+    tc_pr = cell._tc.get_or_add_tcPr()
+    tc_width = tc_pr.find(qn("w:tcW"))
+    if tc_width is None:
+        tc_width = OxmlElement("w:tcW")
+        tc_pr.append(tc_width)
+    tc_width.set(qn("w:type"), "dxa")
+    tc_width.set(qn("w:w"), str(round(width_inches * 1440)))
+
+
+def prevent_row_split(row) -> None:
+    tr_pr = row._tr.get_or_add_trPr()
+    cant_split = OxmlElement("w:cantSplit")
+    tr_pr.append(cant_split)
+
+
+def add_table(
+    doc: Document,
+    headers: list[str],
+    rows: list[list[str]],
+    font_size: float = 10.5,
+    column_widths: list[float] | None = None,
+) -> None:
     table = doc.add_table(rows=1, cols=len(headers))
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.style = "Table Grid"
+    if column_widths:
+        table.autofit = False
     for idx, header in enumerate(headers):
         set_cell_text(table.rows[0].cells[idx], header, bold=True, font_size=font_size)
         set_cell_shading(table.rows[0].cells[idx], "D9EAF7")
+    prevent_row_split(table.rows[0])
     for row_data in rows:
         cells = table.add_row().cells
         for idx, value in enumerate(row_data):
             set_cell_text(cells[idx], value, font_size=font_size)
+        prevent_row_split(table.rows[-1])
+    if column_widths:
+        for idx, width in enumerate(column_widths):
+            table.columns[idx].width = Inches(width)
+            for cell in table.columns[idx].cells:
+                set_cell_width(cell, width)
     doc.add_paragraph()
 
 
 def add_raw_score_appendix(doc: Document, data: dict, students: list[dict]) -> None:
     questions: list[Question] = data["questions"]
-    for start in range(0, len(questions), 8):
-        chunk = questions[start:start + 8]
-        section = doc.add_section(WD_SECTION.NEW_PAGE)
-        section.orientation = WD_ORIENT.LANDSCAPE
-        section.page_width = Inches(11.69)
-        section.page_height = Inches(8.27)
-        section.top_margin = Inches(0.45)
-        section.bottom_margin = Inches(0.45)
-        section.left_margin = Inches(0.45)
-        section.right_margin = Inches(0.45)
+    fixed_widths = [0.34, 0.90, 0.78, 0.34, 0.50, 0.50, 0.50]
+    fixed_width = sum(fixed_widths)
+    margin_width = 0.70
+    desired_question_width = 0.52
+    page_width = min(22.0, max(11.69, fixed_width + margin_width + len(questions) * desired_question_width))
+    available_question_width = (page_width - margin_width - fixed_width) / max(1, len(questions))
+    font_size = max(4.5, min(6.5, 8.5 - len(questions) * 0.125))
 
-        end = start + len(chunk)
-        table_number = 1 + start // 8
-        add_caption(doc, f"附表{table_number} 学生原始成绩明细（Q{start + 1}-Q{end}）")
-        headers = ["序号", "学号", "姓名", "性别", "平时成绩", "期末成绩", "总评成绩"] + [question.qid for question in chunk]
-        question_rows = []
-        for student_index, student in enumerate(students, start=1):
-            scores = student["scores"][start:end]
-            exam_score = sum(student["scores"])
-            total_score = data["usual_weight"] * student["usual"] + data["final_weight"] * exam_score
-            question_rows.append([
-                str(student_index),
-                student["id"],
-                student["name"],
-                student.get("gender", ""),
-                fmt_num(student["usual"]),
-                fmt_num(exam_score),
-                fmt_num(total_score),
-                *[fmt_num(score) for score in scores],
-            ])
-        add_table(doc, headers, question_rows, font_size=6.5)
+    section = doc.add_section(WD_SECTION.NEW_PAGE)
+    section.orientation = WD_ORIENT.LANDSCAPE
+    section.page_width = Inches(page_width)
+    section.page_height = Inches(8.27)
+    section.top_margin = Inches(0.35)
+    section.bottom_margin = Inches(0.35)
+    section.left_margin = Inches(0.35)
+    section.right_margin = Inches(0.35)
+
+    add_caption(doc, f"附表1 学生原始成绩明细（Q1-Q{len(questions)}）")
+    headers = ["序号", "学号", "姓名", "性别", "平时成绩", "期末成绩", "总评成绩"] + [question.qid for question in questions]
+    question_rows = []
+    for student_index, student in enumerate(students, start=1):
+        exam_score = sum(student["scores"])
+        total_score = data["usual_weight"] * student["usual"] + data["final_weight"] * exam_score
+        question_rows.append([
+            str(student_index),
+            student["id"],
+            student["name"],
+            student.get("gender", ""),
+            fmt_num(student["usual"]),
+            fmt_num(exam_score),
+            fmt_num(total_score),
+            *[fmt_num(score) for score in student["scores"]],
+        ])
+    add_table(
+        doc,
+        headers,
+        question_rows,
+        font_size=font_size,
+        column_widths=fixed_widths + [available_question_width] * len(questions),
+    )
 
 
 def add_heading(doc: Document, text: str, level: int = 1) -> None:
