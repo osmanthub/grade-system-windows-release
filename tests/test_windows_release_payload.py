@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+import re
 
 from scripts.verify_windows_release_payload import find_user_data_entries
 
@@ -44,6 +45,19 @@ class WindowsReleasePayloadTests(unittest.TestCase):
                 "学生一体化成绩系统/output/学生成绩.xlsx",
                 "学生一体化成绩系统/课程配置.json",
             ],
+        )
+
+    def test_windows_build_stops_when_payload_scan_fails(self) -> None:
+        build_script = Path("scripts/build_windows_setup.ps1").read_text(encoding="utf-8")
+
+        self.assertRegex(
+            build_script,
+            re.compile(
+                r"verify_windows_release_payload\.py \$PortableZipPath\s*"
+                r"if \(\$LASTEXITCODE -ne 0\) \{\s*"
+                r'throw "Windows release payload verification failed"',
+                re.MULTILINE,
+            ),
         )
 
 

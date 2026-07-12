@@ -324,6 +324,9 @@ try {
     }
     Compress-Archive -Path $AppDir -DestinationPath $PortableZipPath -Force
     & $VenvPython scripts\verify_windows_release_payload.py $PortableZipPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "Windows release payload verification failed"
+    }
 
     Build-SetupPackage
 } finally {
