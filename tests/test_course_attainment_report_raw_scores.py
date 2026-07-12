@@ -11,7 +11,7 @@ from backend_generate import run as run_backend_generation
 
 
 class CourseAttainmentRawScoresTests(unittest.TestCase):
-    def test_raw_score_appendix_includes_every_question_score(self) -> None:
+    def test_raw_score_appendix_keeps_summary_scores_with_each_question_group(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             config = {
@@ -40,9 +40,27 @@ class CourseAttainmentRawScoresTests(unittest.TestCase):
 
             result = run_backend_generation(config_path)
             document = Document(result["docx_path"])
+            question_tables = [
+                table
+                for table in document.tables
+                if any(cell.text.strip().startswith("Q") for cell in table.rows[0].cells)
+            ]
             headers = [cell.text.strip() for table in document.tables for cell in table.rows[0].cells]
             values = [cell.text.strip() for table in document.tables for row in table.rows[1:] for cell in row.cells]
 
+            self.assertEqual(2, len(question_tables))
+            for table in question_tables:
+                table_headers = [cell.text.strip() for cell in table.rows[0].cells]
+                self.assertIn("平时成绩", table_headers)
+                self.assertIn("期末成绩", table_headers)
+                self.assertIn("总评成绩", table_headers)
+                header_runs = [
+                    run
+                    for cell in table.rows[0].cells
+                    for run in cell.paragraphs[0].runs
+                    if run.text
+                ]
+                self.assertTrue(all(run.font.size.pt == 6.5 for run in header_runs))
             self.assertIn("Q1", headers)
             self.assertIn("Q10", headers)
             self.assertIn("10", values)

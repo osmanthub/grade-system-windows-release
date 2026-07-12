@@ -299,22 +299,6 @@ def add_table(doc: Document, headers: list[str], rows: list[list[str]], font_siz
 
 
 def add_raw_score_appendix(doc: Document, data: dict, students: list[dict]) -> None:
-    summary_rows = []
-    for index, student in enumerate(students, start=1):
-        exam_score = sum(student["scores"])
-        total_score = data["usual_weight"] * student["usual"] + data["final_weight"] * exam_score
-        summary_rows.append([
-            str(index),
-            student["id"],
-            student["name"],
-            student.get("gender", ""),
-            fmt_num(student["usual"]),
-            fmt_num(exam_score),
-            fmt_num(total_score),
-        ])
-    add_caption(doc, "附表1 学生成绩汇总表")
-    add_table(doc, ["序号", "学号", "姓名", "性别", "平时成绩", "期末成绩", "总评成绩"], summary_rows)
-
     questions: list[Question] = data["questions"]
     for start in range(0, len(questions), 8):
         chunk = questions[start:start + 8]
@@ -328,19 +312,25 @@ def add_raw_score_appendix(doc: Document, data: dict, students: list[dict]) -> N
         section.right_margin = Inches(0.45)
 
         end = start + len(chunk)
-        table_number = 2 + start // 8
-        add_caption(doc, f"附表{table_number} 学生各小题得分明细（Q{start + 1}-Q{end}）")
-        headers = ["序号", "学号", "姓名"] + [question.qid for question in chunk]
+        table_number = 1 + start // 8
+        add_caption(doc, f"附表{table_number} 学生原始成绩明细（Q{start + 1}-Q{end}）")
+        headers = ["序号", "学号", "姓名", "性别", "平时成绩", "期末成绩", "总评成绩"] + [question.qid for question in chunk]
         question_rows = []
         for student_index, student in enumerate(students, start=1):
             scores = student["scores"][start:end]
+            exam_score = sum(student["scores"])
+            total_score = data["usual_weight"] * student["usual"] + data["final_weight"] * exam_score
             question_rows.append([
                 str(student_index),
                 student["id"],
                 student["name"],
+                student.get("gender", ""),
+                fmt_num(student["usual"]),
+                fmt_num(exam_score),
+                fmt_num(total_score),
                 *[fmt_num(score) for score in scores],
             ])
-        add_table(doc, headers, question_rows, font_size=7.5)
+        add_table(doc, headers, question_rows, font_size=6.5)
 
 
 def add_heading(doc: Document, text: str, level: int = 1) -> None:
