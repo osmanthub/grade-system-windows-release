@@ -73,6 +73,23 @@ def app_support_dir() -> Path:
     return path
 
 
+def fresh_course_defaults() -> dict:
+    """Return the empty state used by a first launch or a newly created subject."""
+    return {
+        "course_name": "",
+        "class_name": "",
+        "term": "",
+        "student_count": "0",
+        "usual_weight": "0.30",
+        "final_weight": "0.70",
+        "output_dir": str(default_output_dir()),
+        "question_types": [],
+        "knowledge_items": [],
+        "target_items": [],
+        "students": [],
+    }
+
+
 def clean_number(value: float) -> str:
     if not math.isfinite(value):
         return ""
@@ -302,24 +319,12 @@ class GradeWindowsApp(tk.Tk):
         self.geometry("1320x860")
         self.minsize(1160, 720)
 
-        self.question_types: list[QuestionType] = [
-            QuestionType("选择题", 10, "2"),
-            QuestionType("填空题", 5, "4"),
-            QuestionType("计算题", 4, "10"),
-            QuestionType("证明题", 2, "10"),
-        ]
-        self.knowledge_items: list[GroupItem] = [
-            GroupItem("基础概念", "Q1,Q2,Q3,Q11"),
-            GroupItem("计算方法", "Q4,Q5,Q12,Q16,Q17"),
-            GroupItem("推理论证", "Q18,Q19,Q20,Q21"),
-        ]
-        self.target_items: list[GroupItem] = [
-            GroupItem("课程目标1-理解基本概念", "Q1,Q2,Q3,Q11,Q12"),
-            GroupItem("课程目标2-掌握计算方法", "Q4,Q5,Q6,Q7,Q16,Q17,Q18"),
-            GroupItem("课程目标3-具备推理论证能力", "Q8,Q9,Q10,Q19,Q20,Q21"),
-        ]
+        defaults = fresh_course_defaults()
+        self.question_types: list[QuestionType] = list(defaults["question_types"])
+        self.knowledge_items: list[GroupItem] = list(defaults["knowledge_items"])
+        self.target_items: list[GroupItem] = list(defaults["target_items"])
         self.question_scores: list[dict] = []
-        self.students: list[StudentRow] = []
+        self.students: list[StudentRow] = list(defaults["students"])
         self.current_course_record: CourseRecord | None = None
         self.recent_course_records: list[CourseRecord] = []
         self.subject_drafts: list[SubjectDraftRecord] = []
@@ -328,13 +333,13 @@ class GradeWindowsApp(tk.Tk):
         self.autosave_job: str | None = None
         self.restoring_autosave = False
 
-        self.course_var = tk.StringVar(value="高等几何")
-        self.class_var = tk.StringVar(value="2026级数学师范1班")
-        self.term_var = tk.StringVar(value="2025-2026学年第2学期")
-        self.student_count_var = tk.StringVar(value="60")
-        self.usual_weight_var = tk.StringVar(value="0.30")
-        self.final_weight_var = tk.StringVar(value="0.70")
-        self.output_dir_var = tk.StringVar(value=str(default_output_dir()))
+        self.course_var = tk.StringVar(value=defaults["course_name"])
+        self.class_var = tk.StringVar(value=defaults["class_name"])
+        self.term_var = tk.StringVar(value=defaults["term"])
+        self.student_count_var = tk.StringVar(value=defaults["student_count"])
+        self.usual_weight_var = tk.StringVar(value=defaults["usual_weight"])
+        self.final_weight_var = tk.StringVar(value=defaults["final_weight"])
+        self.output_dir_var = tk.StringVar(value=defaults["output_dir"])
         self.course_archive_var = tk.StringVar(value="尚未生成课程流程文件。")
         self.subject_var = tk.StringVar(value="未命名科目")
 
@@ -603,7 +608,7 @@ class GradeWindowsApp(tk.Tk):
             for max_score in points:
                 self.question_scores.append({"qid": f"Q{q_number}", "type_name": question_type.name, "max_score": max_score})
                 q_number += 1
-        desired_count = max(int(score_value(self.student_count_var.get()) or 60), 1)
+        desired_count = max(int(score_value(self.student_count_var.get())), 0)
         if reset_students or not self.students:
             self.students = [StudentRow("", "", "", "", [""] * len(self.question_scores)) for _ in range(desired_count)]
         else:
@@ -1274,22 +1279,18 @@ class GradeWindowsApp(tk.Tk):
     def reset_for_new_subject(self) -> None:
         self.restoring_autosave = True
         try:
-            self.course_var.set("新科目")
-            self.class_var.set("")
-            self.term_var.set("")
-            self.student_count_var.set("60")
-            self.usual_weight_var.set("0.30")
-            self.final_weight_var.set("0.70")
-            self.output_dir_var.set(str(default_output_dir()))
-            self.question_types = [
-                QuestionType("选择题", 10, "2"),
-                QuestionType("填空题", 5, "4"),
-                QuestionType("计算题", 4, "10"),
-                QuestionType("证明题", 2, "10"),
-            ]
-            self.knowledge_items = []
-            self.target_items = []
-            self.students = []
+            defaults = fresh_course_defaults()
+            self.course_var.set(defaults["course_name"])
+            self.class_var.set(defaults["class_name"])
+            self.term_var.set(defaults["term"])
+            self.student_count_var.set(defaults["student_count"])
+            self.usual_weight_var.set(defaults["usual_weight"])
+            self.final_weight_var.set(defaults["final_weight"])
+            self.output_dir_var.set(defaults["output_dir"])
+            self.question_types = list(defaults["question_types"])
+            self.knowledge_items = list(defaults["knowledge_items"])
+            self.target_items = list(defaults["target_items"])
+            self.students = list(defaults["students"])
             self.current_course_record = None
             self.rebuild_questions_and_students(reset_students=True)
             self.reload_question_goal_tables()

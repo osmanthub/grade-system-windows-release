@@ -323,6 +323,7 @@ try {
         Remove-Item $PortableZipPath -Force
     }
     Compress-Archive -Path $AppDir -DestinationPath $PortableZipPath -Force
+    & $VenvPython scripts\verify_windows_release_payload.py $PortableZipPath
 
     Build-SetupPackage
 } finally {
