@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import PDFKit
+import QuickLookUI
 import UniformTypeIdentifiers
 
 enum ScoreEntryScale: String {
@@ -8,23 +9,18 @@ enum ScoreEntryScale: String {
     case standard
     case enlarged
 
-    var rowHeight: CGFloat { self == .compact ? 28 : self == .standard ? 34 : 42 }
-    var questionColumnWidth: CGFloat { self == .compact ? 70 : self == .standard ? 82 : 104 }
-    var inputFontSize: CGFloat { self == .compact ? 12 : self == .standard ? 13 : 15 }
-    var tableHeight: CGFloat { self == .compact ? 480 : self == .standard ? 600 : 720 }
+    var rowHeight: CGFloat { self == .compact ? 28 : self == .standard ? 34 : 48 }
+    var questionColumnWidth: CGFloat { self == .compact ? 70 : self == .standard ? 82 : 118 }
+    var inputFontSize: CGFloat { self == .compact ? 12 : self == .standard ? 13 : 16 }
+    var tableHeight: CGFloat { self == .compact ? 520 : self == .standard ? 680 : 860 }
 }
 
 enum PDFPreviewKind {
     case statistics
-    case attainment
 
-    var fileSuffix: String {
-        self == .statistics ? "成绩统计报告预览" : "课程目标达成度分析预览"
-    }
+    var fileSuffix: String { "成绩统计报告预览" }
 
-    var title: String {
-        self == .statistics ? "成绩统计报告 PDF 预览" : "课程目标达成度分析 PDF 预览"
-    }
+    var title: String { "成绩统计报告 PDF 预览" }
 }
 
 struct QuestionType {
@@ -429,6 +425,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     var scoreEntryScale: ScoreEntryScale = .standard
     var studentTableHeightConstraint: NSLayoutConstraint?
     var pdfPreviewWindow: NSWindow?
+    var documentPreviewWindow: NSWindow?
 
     let subjectPopup = NSPopUpButton()
     let questionTypeTable = NSTableView()
@@ -446,13 +443,13 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     convenience init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1320, height: 860),
+            contentRect: NSRect(x: 0, y: 0, width: 1440, height: 940),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "学生一体化成绩统计和教学目标达成度报告"
-        window.minSize = NSSize(width: 1180, height: 720)
+        window.minSize = NSSize(width: 1200, height: 780)
         window.backgroundColor = AppTheme.pageBackground
         window.isRestorable = false
         window.center()
@@ -1036,7 +1033,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         stack.addArrangedSubview(note)
         stack.addArrangedSubview(alignedButtonRow([
             actionButton("刷新达成度预览", action: #selector(recalculateAndReload)),
-            actionButton("生成达成度 PDF 预览", action: #selector(previewAttainmentPDF)),
+            actionButton("预览完整 Word 达成度报告", action: #selector(previewAttainmentWordReport)),
             actionButton("生成 Word 课程目标达成度分析报告", action: #selector(generateAttainmentReport), primary: true)
         ]))
         recalculateAndReload()
@@ -2822,8 +2819,16 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         generateAndPresentPDFPreview(kind: .statistics)
     }
 
-    @objc func previewAttainmentPDF() {
-        generateAndPresentPDFPreview(kind: .attainment)
+    @objc func previewAttainmentWordReport() {
+        do {
+            flushAndSaveCurrentSubject(reason: "预览完整 Word 报告前")
+            recalculateAndReload()
+            let result = try runBackendGeneration()
+            rememberCourseRecord(from: result)
+            presentWordReportPreview(at: try wordReportURL(from: result))
+        } catch {
+            showAlert("Word 报告预览生成失败", "\(error.localizedDescription)")
+        }
     }
 
     func generateAndPresentPDFPreview(kind: PDFPreviewKind) {
@@ -2837,7 +2842,7 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
             }
             let baseName = safePreviewFilename(courseField.stringValue)
             let destination = URL(fileURLWithPath: courseDir, isDirectory: true).appendingPathComponent("\(baseName)_\(kind.fileSuffix).pdf")
-            let content = kind == .statistics ? gradeSummaryText.string : attainmentSummaryText.string
+            let content = gradeSummaryText.string
             try renderPDFPreview(title: kind.title, content: content, destination: destination)
             presentPDFPreview(at: destination, title: kind.title)
         } catch {
@@ -2885,6 +2890,46 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         previewWindow.contentView = pdfView
         pdfPreviewWindow = previewWindow
         window?.beginSheet(previewWindow)
+    }
+
+    func wordReportURL(from result: [String: Any]) throws -> URL {
+        guard let path = result["docx_path"] as? String, !path.isEmpty else {
+            throw generationError("未能定位完整 Word 达成度报告。")
+        }
+        let url = URL(fileURLWithPath: path)
+        guard url.pathExtension.lowercased() == "docx",
+              FileManager.default.fileExists(atPath: url.path) else {
+            throw generationError("完整 Word 达成度报告不存在或格式无效。")
+        }
+        return url
+    }
+
+    func presentWordReportPreview(at url: URL) {
+        documentPreviewWindow?.close()
+        guard let previewView = QLPreviewView(
+            frame: NSRect(x: 0, y: 0, width: 1000, height: 720),
+            style: .normal
+        ) else {
+            showAlert("Word 报告预览失败", "系统无法创建 Word 文档预览窗口。")
+            return
+        }
+        previewView.previewItem = url as NSURL
+        previewView.autoresizingMask = [.width, .height]
+
+        let previewWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        previewWindow.title = "完整 Word 课程目标达成度分析报告"
+        previewWindow.minSize = NSSize(width: 720, height: 520)
+        previewWindow.contentView = previewView
+        previewWindow.isReleasedWhenClosed = false
+        previewWindow.center()
+        documentPreviewWindow = previewWindow
+        previewWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func generateReportProducts(focus: String) {
@@ -3148,12 +3193,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 func runNavigationSelfTest() -> Int {
     let controller = MainWindowController()
     guard ScoreEntryScale.enlarged.rowHeight > ScoreEntryScale.standard.rowHeight,
-          ScoreEntryScale.enlarged.questionColumnWidth > ScoreEntryScale.standard.questionColumnWidth else {
+          ScoreEntryScale.enlarged.questionColumnWidth > ScoreEntryScale.standard.questionColumnWidth,
+          ScoreEntryScale.enlarged.tableHeight >= 820 else {
         print("navigation-test: score entry scale configuration is invalid")
         return 1
     }
     guard PDFPreviewKind.statistics.fileSuffix == "成绩统计报告预览" else {
         print("navigation-test: PDF preview kind is invalid")
+        return 1
+    }
+    let temporaryDocx = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("grade-preview-\(UUID().uuidString).docx")
+    FileManager.default.createFile(atPath: temporaryDocx.path, contents: Data("test".utf8))
+    defer { try? FileManager.default.removeItem(at: temporaryDocx) }
+    guard (try? controller.wordReportURL(from: ["docx_path": temporaryDocx.path])) == temporaryDocx else {
+        print("navigation-test: generated Word report path is invalid")
         return 1
     }
     controller.window?.makeKeyAndOrderFront(nil)
