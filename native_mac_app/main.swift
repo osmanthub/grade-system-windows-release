@@ -63,6 +63,115 @@ struct NormalDistributionPreview {
     let paperTotal: Double
 }
 
+enum StatisticsReportSection: String, CaseIterable, Hashable {
+    case overview
+    case distribution
+    case gender
+    case questionType
+    case question
+    case knowledge
+    case target
+
+    var label: String {
+        switch self {
+        case .overview: return "总体成绩统计"
+        case .distribution: return "成绩分布与正态曲线"
+        case .gender: return "男女生成绩统计"
+        case .questionType: return "题型成绩统计"
+        case .question: return "每道题得分率统计"
+        case .knowledge: return "知识点达成统计"
+        case .target: return "课程目标达成统计"
+        }
+    }
+}
+
+struct StatisticsReportRow {
+    let label: String
+    let value: String
+}
+
+struct StatisticsReportPage {
+    let section: StatisticsReportSection
+    let sectionTitle: String
+    let rows: [StatisticsReportRow]
+    let chartSeries: [GradeChartSeries]
+    let normalDistribution: NormalDistributionPreview?
+}
+
+final class StatisticsReportPageView: NSView {
+    let page: StatisticsReportPage
+    let courseLine: String
+    let pageNumber: Int
+    let chartView = GradeChartPreviewView(frame: .zero)
+
+    init(page: StatisticsReportPage, courseLine: String, pageNumber: Int) {
+        self.page = page
+        self.courseLine = courseLine
+        self.pageNumber = pageNumber
+        super.init(frame: NSRect(x: 0, y: 0, width: 595, height: 842))
+        wantsLayer = true
+        chartView.frame = NSRect(x: 52, y: 326, width: 491, height: 446)
+        chartView.series = page.chartSeries
+        chartView.normalDistribution = page.normalDistribution
+        chartView.autoresizingMask = [.width]
+        addSubview(chartView)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        NSColor.white.setFill()
+        bounds.fill()
+
+        let titleAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 19, weight: .semibold),
+            .foregroundColor: NSColor.black
+        ]
+        let headingAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
+            .foregroundColor: NSColor.black
+        ]
+        let bodyAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.5),
+            .foregroundColor: NSColor.black
+        ]
+        let captionAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 9),
+            .foregroundColor: NSColor.darkGray
+        ]
+
+        "学生成绩统计报告".draw(in: NSRect(x: 52, y: 42, width: 491, height: 28), withAttributes: titleAttributes)
+        courseLine.draw(in: NSRect(x: 52, y: 76, width: 491, height: 18), withAttributes: bodyAttributes)
+        page.sectionTitle.draw(in: NSRect(x: 52, y: 116, width: 491, height: 24), withAttributes: headingAttributes)
+        drawStatisticsTable(with: bodyAttributes)
+        "自动生成时间：\(DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short))    第 \(pageNumber) 页".draw(
+            in: NSRect(x: 52, y: 800, width: 491, height: 16),
+            withAttributes: captionAttributes
+        )
+    }
+
+    private func drawStatisticsTable(with attributes: [NSAttributedString.Key: Any]) {
+        let columns = 2
+        let rowsPerColumn = max(1, Int(ceil(Double(page.rows.count) / Double(columns))))
+        let cellWidth: CGFloat = 245.5
+        let rowHeight: CGFloat = 23
+        for (index, item) in page.rows.enumerated() {
+            let column = index / rowsPerColumn
+            let row = index % rowsPerColumn
+            let rect = NSRect(x: 52 + CGFloat(column) * cellWidth, y: 150 + CGFloat(row) * rowHeight, width: cellWidth, height: rowHeight)
+            NSColor(calibratedWhite: 0.9, alpha: 1).setStroke()
+            NSBezierPath(rect: rect).stroke()
+            item.label.draw(in: NSRect(x: rect.minX + 6, y: rect.minY + 4, width: rect.width * 0.58, height: 15), withAttributes: attributes)
+            item.value.draw(in: NSRect(x: rect.minX + rect.width * 0.6, y: rect.minY + 4, width: rect.width * 0.36, height: 15), withAttributes: attributes)
+        }
+    }
+}
+
 struct CourseRecord {
     let courseName: String
     let className: String
@@ -426,6 +535,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     var studentTableHeightConstraint: NSLayoutConstraint?
     var pdfPreviewWindow: NSWindow?
     var documentPreviewWindow: NSWindow?
+    var selectedStatisticsSections = Set(StatisticsReportSection.allCases)
+    var statisticsSectionCheckboxes: [StatisticsReportSection: NSButton] = [:]
 
     let subjectPopup = NSPopUpButton()
     let questionTypeTable = NSTableView()
@@ -992,6 +1103,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             subtitle: "查看期末平均分、最高分、最低分、及格率、成绩分布、男女生统计和题型统计，并生成 Excel 成绩统计工作簿。"
         )
 
+        stack.addArrangedSubview(statisticsSectionSelectionView())
         stack.addArrangedSubview(sectionBox("成绩统计预览", reportPreview(gradeSummaryText, height: 260)))
         chartPreviewView.heightAnchor.constraint(equalToConstant: 230).isActive = true
         chartPreviewView.widthAnchor.constraint(equalToConstant: sectionBodyWidth).isActive = true
@@ -1009,11 +1121,57 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         stack.addArrangedSubview(note)
         stack.addArrangedSubview(alignedButtonRow([
             actionButton("刷新统计预览", action: #selector(recalculateAndReload)),
-            actionButton("生成统计 PDF 预览", action: #selector(previewStatisticsPDF)),
+            actionButton("生成正式统计报告预览", action: #selector(previewStatisticsPDF)),
             actionButton("生成 Excel 成绩统计报告", action: #selector(generateGradeStatisticsReport), primary: true)
         ]))
         recalculateAndReload()
         return root
+    }
+
+    func statisticsSectionSelectionView() -> NSView {
+        let content = NSStackView()
+        content.orientation = .vertical
+        content.spacing = 8
+        content.alignment = .leading
+        let description = helperText("勾选后，正式统计报告会自动生成该项目的统计表和图表；取消勾选的项目不会进入报告。", width: sectionBodyWidth)
+        content.addArrangedSubview(description)
+
+        for group in [Array(StatisticsReportSection.allCases.prefix(4)), Array(StatisticsReportSection.allCases.dropFirst(4))] {
+            let row = NSStackView()
+            row.orientation = .horizontal
+            row.spacing = 18
+            row.alignment = .centerY
+            row.widthAnchor.constraint(equalToConstant: sectionBodyWidth).isActive = true
+            for section in group {
+                let checkbox = NSButton(checkboxWithTitle: section.label, target: self, action: #selector(statisticsSectionSelectionChanged(_:)))
+                checkbox.identifier = NSUserInterfaceItemIdentifier(section.rawValue)
+                checkbox.state = selectedStatisticsSections.contains(section) ? .on : .off
+                checkbox.font = NSFont.systemFont(ofSize: 12)
+                checkbox.widthAnchor.constraint(equalToConstant: 230).isActive = true
+                statisticsSectionCheckboxes[section] = checkbox
+                row.addArrangedSubview(checkbox)
+            }
+            row.addArrangedSubview(NSView())
+            content.addArrangedSubview(row)
+        }
+        return sectionBox("统计项目", content)
+    }
+
+    @objc func statisticsSectionSelectionChanged(_ sender: NSButton) {
+        guard let rawValue = sender.identifier?.rawValue,
+              let section = StatisticsReportSection(rawValue: rawValue) else { return }
+        if sender.state == .on {
+            selectedStatisticsSections.insert(section)
+        } else {
+            selectedStatisticsSections.remove(section)
+        }
+        scheduleAutosave()
+    }
+
+    func syncStatisticsSectionCheckboxes() {
+        for (section, checkbox) in statisticsSectionCheckboxes {
+            checkbox.state = selectedStatisticsSections.contains(section) ? .on : .off
+        }
     }
 
     func attainmentAnalysisView() -> NSView {
@@ -2405,6 +2563,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         usualWeightField.stringValue = "0.30"
         finalWeightField.stringValue = "0.70"
         outputField.stringValue = "\(NSHomeDirectory())/Documents/学生课业成绩分析输出"
+        selectedStatisticsSections = Set(StatisticsReportSection.allCases)
+        syncStatisticsSectionCheckboxes()
         questionTypes = [
             QuestionType(name: "选择题", count: 10, points: "2"),
             QuestionType(name: "填空题", count: 5, points: "4"),
@@ -2570,6 +2730,11 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
             scoreEntryScale = savedScale
             scoreEntryScaleControl.selectedSegment = savedScale == .compact ? 0 : savedScale == .enlarged ? 2 : 1
             studentTableHeightConstraint?.constant = savedScale.tableHeight
+        }
+        if let rawSections = config["statistics_sections"] as? [String] {
+            let restored = Set(rawSections.compactMap(StatisticsReportSection.init(rawValue:)))
+            selectedStatisticsSections = restored.isEmpty ? Set(StatisticsReportSection.allCases) : restored
+            syncStatisticsSectionCheckboxes()
         }
 
         if let items = config["question_types"] as? [[String: Any]], !items.isEmpty {
@@ -2816,7 +2981,7 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
     }
 
     @objc func previewStatisticsPDF() {
-        generateAndPresentPDFPreview(kind: .statistics)
+        generateAndPresentFormalStatisticsReport()
     }
 
     @objc func previewAttainmentWordReport() {
@@ -2831,22 +2996,28 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         }
     }
 
-    func generateAndPresentPDFPreview(kind: PDFPreviewKind) {
+    func generateAndPresentFormalStatisticsReport() {
         do {
-            flushAndSaveCurrentSubject(reason: "生成 PDF 预览前")
+            flushAndSaveCurrentSubject(reason: "生成正式统计报告前")
             recalculateAndReload()
+            guard !selectedStatisticsSections.isEmpty else {
+                throw generationError("请至少选择一个统计项目。")
+            }
+            let pages = statisticsReportPages(for: selectedStatisticsSections)
+            guard !pages.isEmpty else {
+                throw generationError("请先录入至少一名学生的题目成绩，再生成正式统计报告。")
+            }
             let result = try runBackendGeneration()
             rememberCourseRecord(from: result)
             guard let courseDir = result["course_dir"] as? String, !courseDir.isEmpty else {
                 throw generationError("未能创建当前课程的输出文件夹。")
             }
             let baseName = safePreviewFilename(courseField.stringValue)
-            let destination = URL(fileURLWithPath: courseDir, isDirectory: true).appendingPathComponent("\(baseName)_\(kind.fileSuffix).pdf")
-            let content = gradeSummaryText.string
-            try renderPDFPreview(title: kind.title, content: content, destination: destination)
-            presentPDFPreview(at: destination, title: kind.title)
+            let destination = URL(fileURLWithPath: courseDir, isDirectory: true).appendingPathComponent("\(baseName)_正式成绩统计报告.pdf")
+            try renderFormalStatisticsReport(pages: pages, destination: destination)
+            presentPDFPreview(at: destination, title: "正式成绩统计报告")
         } catch {
-            showAlert("PDF 预览生成失败", "\(error.localizedDescription)")
+            showAlert("正式统计报告生成失败", "\(error.localizedDescription)")
         }
     }
 
@@ -2857,18 +3028,216 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
         return cleaned.isEmpty ? "未命名课程" : cleaned
     }
 
-    func renderPDFPreview(title: String, content: String, destination: URL) throws {
-        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 760, height: 980))
-        textView.isEditable = false
-        textView.drawsBackground = true
-        textView.backgroundColor = .white
-        textView.font = NSFont.systemFont(ofSize: 13)
-        textView.textColor = .black
-        textView.textContainerInset = NSSize(width: 34, height: 34)
-        textView.string = "\(title)\n\n\(content)\n\n生成时间：\(DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .medium))"
-        let data = textView.dataWithPDF(inside: textView.bounds)
-        guard !data.isEmpty else { throw generationError("PDF 内容为空。") }
-        try data.write(to: destination, options: [.atomic])
+    func statisticsReportPages(for selected: Set<StatisticsReportSection>) -> [StatisticsReportPage] {
+        let valid = validStudents()
+        guard !valid.isEmpty else { return [] }
+        let finals = valid.map(finalScore)
+        let paperTotal = paperTotalScore()
+        let ordered = StatisticsReportSection.allCases.filter { selected.contains($0) }
+        var pages: [StatisticsReportPage] = []
+
+        for (sectionIndex, section) in ordered.enumerated() {
+            let prefix = chineseSectionTitle(sectionIndex + 1, title: section.label)
+            switch section {
+            case .overview:
+                let averageScore = average(finals)
+                let passCount = finals.filter { $0 >= 60 }.count
+                pages.append(StatisticsReportPage(
+                    section: section,
+                    sectionTitle: prefix,
+                    rows: [
+                        StatisticsReportRow(label: "有效学生人数", value: "\(valid.count) 人"),
+                        StatisticsReportRow(label: "试卷满分", value: "\(paperTotal.clean) 分"),
+                        StatisticsReportRow(label: "期末平均分", value: "\(averageScore.clean) 分"),
+                        StatisticsReportRow(label: "最高分", value: "\((finals.max() ?? 0).clean) 分"),
+                        StatisticsReportRow(label: "最低分", value: "\((finals.min() ?? 0).clean) 分"),
+                        StatisticsReportRow(label: "中位数", value: "\(median(finals).clean) 分"),
+                        StatisticsReportRow(label: "样本方差", value: "\(sampleVariance(finals).clean)"),
+                        StatisticsReportRow(label: "标准差", value: "\(standardDeviation(finals).clean)"),
+                        StatisticsReportRow(label: "及格人数", value: "\(passCount) 人"),
+                        StatisticsReportRow(label: "及格率", value: percentage(passCount, valid.count))
+                    ],
+                    chartSeries: [scoreSeries(title: "总体成绩关键指标", values: [
+                        ("平均分", averageScore),
+                        ("最高分", finals.max() ?? 0),
+                        ("最低分", finals.min() ?? 0),
+                        ("中位数", median(finals))
+                    ], maxValue: max(paperTotal, finals.max() ?? 0, 1), unit: "分")],
+                    normalDistribution: nil
+                ))
+
+            case .distribution:
+                let bands = distributionBands(finals)
+                pages.append(StatisticsReportPage(
+                    section: section,
+                    sectionTitle: prefix,
+                    rows: bands.map { StatisticsReportRow(label: "\($0.label) 分", value: "\($0.count) 人（\(percentage($0.count, valid.count))）") },
+                    chartSeries: [],
+                    normalDistribution: NormalDistributionPreview(
+                        scores: finals,
+                        mean: average(finals),
+                        standardDeviation: standardDeviation(finals),
+                        paperTotal: max(paperTotal, finals.max() ?? 100, 100)
+                    )
+                ))
+
+            case .gender:
+                let male = valid.filter { $0.gender.contains("男") }
+                let female = valid.filter { $0.gender.contains("女") }
+                let values = [("总体", average(finals)), ("男生", average(male.map(finalScore))), ("女生", average(female.map(finalScore)))]
+                pages.append(StatisticsReportPage(
+                    section: section,
+                    sectionTitle: prefix,
+                    rows: [
+                        StatisticsReportRow(label: "总体", value: "\(valid.count) 人，平均 \(average(finals).clean) 分"),
+                        StatisticsReportRow(label: "男生", value: "\(male.count) 人，平均 \(average(male.map(finalScore)).clean) 分"),
+                        StatisticsReportRow(label: "女生", value: "\(female.count) 人，平均 \(average(female.map(finalScore)).clean) 分")
+                    ],
+                    chartSeries: [scoreSeries(title: "性别平均分对比", values: values, maxValue: max(paperTotal, finals.max() ?? 0, 1), unit: "分")],
+                    normalDistribution: nil
+                ))
+
+            case .questionType:
+                let typeValues = questionTypes.map { type -> (String, Double) in
+                    let maxScore = questionScores.filter { $0.typeName == type.name }.map(\.maxScore).reduce(0, +)
+                    let rate = maxScore > 0 ? average(valid.map { typeScore($0, typeName: type.name) }) / maxScore * 100 : 0
+                    return (type.name, rate)
+                }
+                pages.append(StatisticsReportPage(
+                    section: section,
+                    sectionTitle: prefix,
+                    rows: questionTypes.enumerated().map { index, type in
+                        let maxScore = questionScores.filter { $0.typeName == type.name }.map(\.maxScore).reduce(0, +)
+                        let averageScore = average(valid.map { typeScore($0, typeName: type.name) })
+                        return StatisticsReportRow(label: type.name, value: "满分 \(maxScore.clean)，均分 \(averageScore.clean)，得分率 \(String(format: "%.1f%%", typeValues[index].1))")
+                    },
+                    chartSeries: [scoreSeries(title: "题型平均得分率", values: typeValues, maxValue: 100, unit: "%")],
+                    normalDistribution: nil
+                ))
+
+            case .question:
+                let items = questionScores.enumerated().map { index, question -> (String, Double, StatisticsReportRow) in
+                    let averageScore = average(valid.map { index < $0.scores.count ? scoreValue($0.scores[index]) : 0 })
+                    let rate = question.maxScore > 0 ? averageScore / question.maxScore * 100 : 0
+                    return (question.qid, rate, StatisticsReportRow(label: question.qid, value: "满分 \(question.maxScore.clean)，均分 \(averageScore.clean)，得分率 \(String(format: "%.1f%%", rate))"))
+                }
+                for start in stride(from: 0, to: items.count, by: 12) {
+                    let chunk = Array(items[start..<min(start + 12, items.count)])
+                    let suffix = items.count > 12 ? "（\(start / 12 + 1)）" : ""
+                    pages.append(StatisticsReportPage(
+                        section: section,
+                        sectionTitle: "\(prefix)\(suffix)",
+                        rows: chunk.map(\.2),
+                        chartSeries: [scoreSeries(title: "单题平均得分率", values: chunk.map { ($0.0, $0.1) }, maxValue: 100, unit: "%")],
+                        normalDistribution: nil
+                    ))
+                }
+
+            case .knowledge:
+                pages.append(contentsOf: groupedStatisticsReportPages(
+                    section: section,
+                    sectionTitle: prefix,
+                    groups: knowledgeItems,
+                    valid: valid
+                ))
+
+            case .target:
+                pages.append(contentsOf: groupedStatisticsReportPages(
+                    section: section,
+                    sectionTitle: prefix,
+                    groups: targetItems,
+                    valid: valid
+                ))
+            }
+        }
+        return pages
+    }
+
+    func groupedStatisticsReportPages(
+        section: StatisticsReportSection,
+        sectionTitle: String,
+        groups: [GroupItem],
+        valid: [StudentRow]
+    ) -> [StatisticsReportPage] {
+        guard !groups.isEmpty else {
+            return [StatisticsReportPage(
+                section: section,
+                sectionTitle: sectionTitle,
+                rows: [StatisticsReportRow(label: "统计状态", value: "尚未设置对应题组")],
+                chartSeries: [],
+                normalDistribution: nil
+            )]
+        }
+        let items = groups.map { group -> (String, Double, StatisticsReportRow) in
+            let maxScore = groupMaxScore(group.questionIds)
+            let averageScore = average(valid.map { groupScore($0, questionIds: group.questionIds) })
+            let rate = maxScore > 0 ? averageScore / maxScore * 100 : 0
+            return (
+                group.name,
+                rate,
+                StatisticsReportRow(label: group.name, value: "题目 \(group.questionIds)，得分率 \(String(format: "%.1f%%", rate))")
+            )
+        }
+        var pages: [StatisticsReportPage] = []
+        for start in stride(from: 0, to: items.count, by: 12) {
+            let chunk = Array(items[start..<min(start + 12, items.count)])
+            let suffix = items.count > 12 ? "（\(start / 12 + 1)）" : ""
+            pages.append(StatisticsReportPage(
+                section: section,
+                sectionTitle: "\(sectionTitle)\(suffix)",
+                rows: chunk.map(\.2),
+                chartSeries: [scoreSeries(title: "平均得分率", values: chunk.map { ($0.0, $0.1) }, maxValue: 100, unit: "%")],
+                normalDistribution: nil
+            ))
+        }
+        return pages
+    }
+
+    func scoreSeries(title: String, values: [(String, Double)], maxValue: Double, unit: String) -> GradeChartSeries {
+        let colors: [NSColor] = [.systemBlue, .systemTeal, .systemIndigo, .systemOrange, .systemPink, .systemGreen]
+        return GradeChartSeries(
+            title: title,
+            bars: values.enumerated().map { index, item in
+                GradeChartBar(label: item.0, value: item.1, caption: "\(item.1.clean)\(unit)", color: colors[index % colors.count].withAlphaComponent(0.72))
+            },
+            maxValue: maxValue,
+            unit: unit
+        )
+    }
+
+    func chineseSectionTitle(_ number: Int, title: String) -> String {
+        let numerals = ["一", "二", "三", "四", "五", "六", "七"]
+        let prefix = number > 0 && number <= numerals.count ? numerals[number - 1] : "\(number)"
+        return "\(prefix)、\(title)"
+    }
+
+    func median(_ values: [Double]) -> Double {
+        guard !values.isEmpty else { return 0 }
+        let sorted = values.sorted()
+        let middle = sorted.count / 2
+        return sorted.count.isMultiple(of: 2) ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle]
+    }
+
+    func sampleVariance(_ values: [Double]) -> Double {
+        guard values.count > 1 else { return 0 }
+        let mean = average(values)
+        return values.map { pow($0 - mean, 2) }.reduce(0, +) / Double(values.count - 1)
+    }
+
+    func renderFormalStatisticsReport(pages: [StatisticsReportPage], destination: URL) throws {
+        let document = PDFDocument()
+        let courseLine = "课程：\(courseField.stringValue)    班级：\(classField.stringValue)    学期：\(termField.stringValue)"
+        for (index, page) in pages.enumerated() {
+            let reportPage = StatisticsReportPageView(page: page, courseLine: courseLine, pageNumber: index + 1)
+            let pageData = reportPage.dataWithPDF(inside: reportPage.bounds)
+            guard let renderedPage = PDFDocument(data: pageData)?.page(at: 0) else {
+                throw generationError("正式统计报告第 \(index + 1) 页绘制失败。")
+            }
+            document.insert(renderedPage, at: document.pageCount)
+        }
+        guard document.pageCount == pages.count, document.write(to: destination) else {
+            throw generationError("正式统计报告写入失败。")
+        }
     }
 
     func presentPDFPreview(at url: URL, title: String) {
@@ -2876,20 +3245,24 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
             showAlert("PDF 预览失败", "无法打开生成的 PDF：\n\(url.path)")
             return
         }
+        pdfPreviewWindow?.close()
         let pdfView = PDFView(frame: NSRect(x: 0, y: 0, width: 900, height: 680))
         pdfView.document = document
         pdfView.autoScales = true
         let previewWindow = NSWindow(
             contentRect: pdfView.bounds,
-            styleMask: [.titled, .closable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         previewWindow.title = title
         previewWindow.minSize = NSSize(width: 640, height: 480)
         previewWindow.contentView = pdfView
+        previewWindow.isReleasedWhenClosed = false
+        previewWindow.center()
         pdfPreviewWindow = previewWindow
-        window?.beginSheet(previewWindow)
+        previewWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func wordReportURL(from result: [String: Any]) throws -> URL {
@@ -3116,6 +3489,7 @@ Word：\(record.docxPath.isEmpty ? "尚未生成" : record.docxPath)
             "final_weight": Double(finalWeightField.stringValue) ?? 0.7,
             "output_dir": outputField.stringValue,
             "score_entry_scale": scoreEntryScale.rawValue,
+            "statistics_sections": StatisticsReportSection.allCases.filter { selectedStatisticsSections.contains($0) }.map(\.rawValue),
             "question_types": questionTypes.map { ["name": $0.name, "count": $0.count, "points": $0.points] },
             "knowledge_points": knowledgeItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
             "target_points": targetItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
@@ -3200,6 +3574,36 @@ func runNavigationSelfTest() -> Int {
     }
     guard PDFPreviewKind.statistics.fileSuffix == "成绩统计报告预览" else {
         print("navigation-test: PDF preview kind is invalid")
+        return 1
+    }
+    controller.questionScores = [
+        (qid: "Q1", typeName: "选择题", maxScore: 5),
+        (qid: "Q2", typeName: "计算题", maxScore: 10)
+    ]
+    controller.questionTypes = [
+        QuestionType(name: "选择题", count: 1, points: "5"),
+        QuestionType(name: "计算题", count: 1, points: "10")
+    ]
+    controller.students = [
+        StudentRow(studentId: "T001", name: "甲", gender: "女", usual: "90", scores: ["4", "8"]),
+        StudentRow(studentId: "T002", name: "乙", gender: "男", usual: "80", scores: ["3", "6"])
+    ]
+    let statisticsPages = controller.statisticsReportPages(for: [.overview, .distribution, .gender])
+    guard statisticsPages.count == 3,
+          statisticsPages.map(\.section) == [.overview, .distribution, .gender] else {
+        print("navigation-test: selected statistics report pages are invalid")
+        return 1
+    }
+    let temporaryStatisticsPDF = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("statistics-report-\(UUID().uuidString).pdf")
+    defer { try? FileManager.default.removeItem(at: temporaryStatisticsPDF) }
+    do {
+        try controller.renderFormalStatisticsReport(pages: statisticsPages, destination: temporaryStatisticsPDF)
+    } catch {
+        print("navigation-test: formal statistics report rendering failed: \(error)")
+        return 1
+    }
+    guard PDFDocument(url: temporaryStatisticsPDF)?.pageCount == 3 else {
+        print("navigation-test: formal statistics report page count is invalid")
         return 1
     }
     let temporaryDocx = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("grade-preview-\(UUID().uuidString).docx")
