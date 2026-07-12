@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from docx import Document
+
+from backend_generate import run as run_backend_generation
+
+
+class CourseAttainmentRawScoresTests(unittest.TestCase):
+    def test_raw_score_appendix_includes_every_question_score(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = {
+                "course_name": "原始成绩附表测试",
+                "class_name": "测试班",
+                "term": "2026春",
+                "student_count": 1,
+                "usual_weight": 0.3,
+                "final_weight": 0.7,
+                "output_dir": str(root),
+                "question_types": [{"name": "选择题", "count": 10, "points": "2"}],
+                "knowledge_points": [{"name": "知识点", "question_ids": "Q1-Q10"}],
+                "target_points": [{"name": "课程目标1", "question_ids": "Q1-Q10"}],
+                "students": [
+                    {
+                        "student_id": "T001",
+                        "name": "测试学生",
+                        "gender": "女",
+                        "usual": "90",
+                        "scores": [str(index) for index in range(1, 11)],
+                    }
+                ],
+            }
+            config_path = root / "config.json"
+            config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+
+            result = run_backend_generation(config_path)
+            document = Document(result["docx_path"])
+            headers = [cell.text.strip() for table in document.tables for cell in table.rows[0].cells]
+            values = [cell.text.strip() for table in document.tables for row in table.rows[1:] for cell in row.cells]
+
+            self.assertIn("Q1", headers)
+            self.assertIn("Q10", headers)
+            self.assertIn("10", values)
+            self.assertTrue(all(section.page_width > section.page_height for section in document.sections[1:]))
+
+
+if __name__ == "__main__":
+    unittest.main()

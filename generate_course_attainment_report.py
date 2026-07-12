@@ -9,6 +9,7 @@ import sys
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.section import WD_ORIENT, WD_SECTION
 from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -18,6 +19,7 @@ from openpyxl import load_workbook
 from workbook_layout import (
     MAX_TYPE_SCAN,
     SCORE_NAME_COL,
+    SCORE_GENDER_COL,
     SCORE_STUDENT_ID_COL,
     SCORE_USUAL_COL,
     TYPE_START_ROW,
@@ -150,7 +152,8 @@ def read_workbook_data(path: Path) -> dict:
             if raw not in (None, "") and not (isinstance(raw, str) and raw.startswith("=")):
                 has_question_score = True
             scores.append(to_float(raw, 0))
-        students.append({"row": row, "id": student_id, "name": name, "usual": usual, "scores": scores, "has_scores": has_question_score})
+        gender = clean_text(score_ws.cell(row, SCORE_GENDER_COL).value)
+        students.append({"row": row, "id": student_id, "name": name, "gender": gender, "usual": usual, "scores": scores, "has_scores": has_question_score})
 
     return {
         "path": path,
@@ -270,29 +273,74 @@ def set_cell_shading(cell, fill: str) -> None:
     tc_pr.append(shd)
 
 
-def set_cell_text(cell, text: str, bold: bool = False) -> None:
+def set_cell_text(cell, text: str, bold: bool = False, font_size: float = 10.5) -> None:
     cell.text = ""
     paragraph = cell.paragraphs[0]
     run = paragraph.add_run(text)
     run.font.name = "Microsoft YaHei"
     run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
-    run.font.size = Pt(10.5)
+    run.font.size = Pt(font_size)
     run.bold = bold
     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
 
 
-def add_table(doc: Document, headers: list[str], rows: list[list[str]]) -> None:
+def add_table(doc: Document, headers: list[str], rows: list[list[str]], font_size: float = 10.5) -> None:
     table = doc.add_table(rows=1, cols=len(headers))
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.style = "Table Grid"
     for idx, header in enumerate(headers):
-        set_cell_text(table.rows[0].cells[idx], header, bold=True)
+        set_cell_text(table.rows[0].cells[idx], header, bold=True, font_size=font_size)
         set_cell_shading(table.rows[0].cells[idx], "D9EAF7")
     for row_data in rows:
         cells = table.add_row().cells
         for idx, value in enumerate(row_data):
-            set_cell_text(cells[idx], value)
+            set_cell_text(cells[idx], value, font_size=font_size)
     doc.add_paragraph()
+
+
+def add_raw_score_appendix(doc: Document, data: dict, students: list[dict]) -> None:
+    summary_rows = []
+    for index, student in enumerate(students, start=1):
+        exam_score = sum(student["scores"])
+        total_score = data["usual_weight"] * student["usual"] + data["final_weight"] * exam_score
+        summary_rows.append([
+            str(index),
+            student["id"],
+            student["name"],
+            student.get("gender", ""),
+            fmt_num(student["usual"]),
+            fmt_num(exam_score),
+            fmt_num(total_score),
+        ])
+    add_caption(doc, "附表1 学生成绩汇总表")
+    add_table(doc, ["序号", "学号", "姓名", "性别", "平时成绩", "期末成绩", "总评成绩"], summary_rows)
+
+    questions: list[Question] = data["questions"]
+    for start in range(0, len(questions), 8):
+        chunk = questions[start:start + 8]
+        section = doc.add_section(WD_SECTION.NEW_PAGE)
+        section.orientation = WD_ORIENT.LANDSCAPE
+        section.page_width = Inches(11.69)
+        section.page_height = Inches(8.27)
+        section.top_margin = Inches(0.45)
+        section.bottom_margin = Inches(0.45)
+        section.left_margin = Inches(0.45)
+        section.right_margin = Inches(0.45)
+
+        end = start + len(chunk)
+        table_number = 2 + start // 8
+        add_caption(doc, f"附表{table_number} 学生各小题得分明细（Q{start + 1}-Q{end}）")
+        headers = ["序号", "学号", "姓名"] + [question.qid for question in chunk]
+        question_rows = []
+        for student_index, student in enumerate(students, start=1):
+            scores = student["scores"][start:end]
+            question_rows.append([
+                str(student_index),
+                student["id"],
+                student["name"],
+                *[fmt_num(score) for score in scores],
+            ])
+        add_table(doc, headers, question_rows, font_size=7.5)
 
 
 def add_heading(doc: Document, text: str, level: int = 1) -> None:
@@ -714,12 +762,7 @@ def build_report(data: dict, results: list[GoalResult], course_attainment: float
 
     add_paragraph(doc, "附：原始成绩统计表", bold_prefix="附：")
     if students_with_scores:
-        student_rows = []
-        for student in students_with_scores:
-            exam_score = sum(student["scores"])
-            total_score = data["usual_weight"] * student["usual"] + data["final_weight"] * exam_score
-            student_rows.append([student["id"], student["name"], fmt_num(student["usual"]), fmt_num(exam_score), fmt_num(total_score)])
-        add_table(doc, ["学号", "姓名", "平时成绩", "期末成绩", "总评成绩"], student_rows)
+        add_raw_score_appendix(doc, data, students_with_scores)
     else:
         add_paragraph(doc, "当前未录入有效学生成绩，暂无原始成绩统计表。")
 
