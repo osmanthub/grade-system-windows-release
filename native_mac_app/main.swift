@@ -629,8 +629,10 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
         let newButton = actionButton("新建科目", action: #selector(createNewSubject), primary: true, tooltip: "保存当前科目后，建立一门新的空白科目。")
         let saveButton = actionButton("保存当前科目", action: #selector(saveCurrentSubjectNow), tooltip: "立即保存当前科目的设置、学生和成绩。")
+        let deleteButton = actionButton("删除当前科目", action: #selector(deleteCurrentSubject), tooltip: "删除当前科目的本地草稿；不会删除已导出的 Excel、Word 或报告。")
         newButton.translatesAutoresizingMaskIntoConstraints = false
         saveButton.translatesAutoresizingMaskIntoConstraints = false
+        deleteButton.translatesAutoresizingMaskIntoConstraints = false
 
         saveStatusLabel.font = NSFont.systemFont(ofSize: 12)
         saveStatusLabel.textColor = .secondaryLabelColor
@@ -640,6 +642,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         container.addSubview(subjectPopup)
         container.addSubview(newButton)
         container.addSubview(saveButton)
+        container.addSubview(deleteButton)
         container.addSubview(saveStatusLabel)
 
         NSLayoutConstraint.activate([
@@ -653,7 +656,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             newButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
             saveButton.leadingAnchor.constraint(equalTo: newButton.trailingAnchor, constant: 8),
             saveButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            saveStatusLabel.leadingAnchor.constraint(equalTo: saveButton.trailingAnchor, constant: 12),
+            deleteButton.leadingAnchor.constraint(equalTo: saveButton.trailingAnchor, constant: 8),
+            deleteButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            saveStatusLabel.leadingAnchor.constraint(equalTo: deleteButton.trailingAnchor, constant: 12),
             saveStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -14),
             saveStatusLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor)
         ])
@@ -2535,6 +2540,31 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         resetForNewSubject()
         saveAutosavedDraft()
         updateSubjectPopup()
+    }
+
+    @objc func deleteCurrentSubject() {
+        let alert = NSAlert()
+        alert.messageText = "删除当前科目？"
+        alert.informativeText = "仅删除本地草稿：\(subjectDisplayName())。\n\n已导出的 Excel、Word、PDF 和课程文件夹不会删除。"
+        alert.addButton(withTitle: "删除")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let draftURL = autosaveDraftURL()
+        do {
+            if FileManager.default.fileExists(atPath: draftURL.path) {
+                try FileManager.default.removeItem(at: draftURL)
+            }
+            subjectDrafts.removeAll { $0.id == currentSubjectID }
+            saveSubjectIndex()
+            currentSubjectID = "subject-\(UUID().uuidString)"
+            resetForNewSubject()
+            saveAutosavedDraft()
+            updateSubjectPopup()
+            saveStatusLabel.stringValue = "已删除科目，已建立新的空白科目。"
+        } catch {
+            showAlert("删除科目失败", error.localizedDescription)
+        }
     }
 
     func loadSubjectDraft(id: String) {

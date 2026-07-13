@@ -389,6 +389,7 @@ class GradeWindowsApp(tk.Tk):
         self.subject_combo.bind("<<ComboboxSelected>>", self.on_subject_selected)
         ttk.Button(switcher, text="新建科目", command=self.create_new_subject, style="Primary.TButton").pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(switcher, text="保存当前科目", command=self.save_current_subject_now).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Button(switcher, text="删除当前科目", command=self.delete_current_subject).pack(side=tk.LEFT, padx=(0, 12))
         ttk.Label(switcher, text="切换科目前会自动保存当前科目。", foreground="#666666").pack(side=tk.LEFT)
 
         notebook = ttk.Notebook(self)
@@ -1255,6 +1256,27 @@ class GradeWindowsApp(tk.Tk):
         self.reset_for_new_subject()
         self.save_autosaved_draft()
         self.update_subject_combo()
+
+    def delete_current_subject(self) -> None:
+        name = self.subject_display_name()
+        confirmed = messagebox.askyesno(
+            "删除当前科目",
+            f"仅删除本地草稿：{name}。\n\n已导出的 Excel、Word、PDF 和课程文件夹不会删除。\n\n是否删除？",
+        )
+        if not confirmed:
+            return
+        path = self.autosave_draft_path()
+        try:
+            if path.exists():
+                path.unlink()
+            self.subject_drafts = [item for item in self.subject_drafts if item.id != self.current_subject_id]
+            self.save_subject_index()
+            self.current_subject_id = f"subject-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
+            self.reset_for_new_subject()
+            self.save_autosaved_draft()
+            self.update_subject_combo()
+        except Exception as exc:
+            messagebox.showerror("删除科目失败", str(exc))
 
     def load_subject_draft(self, subject_id: str) -> None:
         self.current_subject_id = subject_id
