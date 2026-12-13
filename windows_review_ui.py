@@ -309,7 +309,7 @@ class ReviewFeatures:
         ttk.Label(filterbar,text='统计学生范围').pack(side='left',padx=(0,8))
         for title,value in [('含重修','all'),('不含重修','regular'),('仅重修','retake')]:
             ttk.Radiobutton(filterbar,text=title,variable=self.enrollment_scope,value=value,command=self.enrollment_scope_changed).pack(side='left',padx=(0,8))
-        ttk.Label(filterbar,text='成绩单与完整 Excel 始终保留全名单。',foreground='#666666').pack(side='left',padx=12)
+        ttk.Label(filterbar,text='成绩单保留全名单，Excel 只统计正常修读学生，重修成绩另表保留。',foreground='#666666').pack(side='left',padx=12)
         ttk.Label(frame,textvariable=self.scope_label,font=('Microsoft YaHei UI',11,'bold')).pack(side='top',fill='x',pady=(0,5))
         side=ttk.Frame(frame,width=260,padding=10);side.pack(side='left',fill='y');side.pack_propagate(False)
         ttk.Label(side,text='统计项目',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,12))
@@ -357,7 +357,7 @@ class ReviewFeatures:
         self.previous_button.state(['disabled']);self.next_button.state(['disabled'])
         try:
             result=preview_statistics(self._output_config())
-            self.statistics_summary.set(f"名单 {result['roster']} 人　期末录全 {result['complete']} 人\n\n平时均分　{result['usual']}\n期末均分　{result['exam']}\n总评均分　{result['total']}")
+            self.statistics_summary.set(f"统计范围 {result['roster']} 人　期末录全 {result['complete']} 人\n\n平时均分　{result['usual']}\n期末均分　{result['exam']}\n总评均分　{result['total']}")
             self.statistics_notice.set(result.get('message',''))
             if not result['pdf']:
                 self.statistics_canvas.create_text(30,60,text=result.get('message') or '请先录入成绩并勾选统计项目。',anchor='nw',width=600);return

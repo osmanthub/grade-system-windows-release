@@ -373,7 +373,9 @@ def preview_statistics(config: dict) -> dict:
         pages.insert(0,Page("enrollment","修读性质与统计范围",[("统计范围",config["_enrollment_notice"]),("完整成绩", "成绩单及完整工作簿保留全部学生。本报告按选定范围统计。")]))
     counts=class_counts(config,[q[2] for q in questions])
     if counts:
-        scope_rows=[(c["class_name"],f"名单 {c['roster']} 人，期末录全 {c['complete']} 人，可计算达成度 {c['attainment_contributing']} 人") for c in counts]+[("合并计算口径","期末统计只计入各题已录全的学生。计算达成度时，若平时成绩有权重，还须录全平时成绩。每人计一次。")]
+        totals=config.get("_enrollment_class_counts",{})
+        scope_rows=[(c["class_name"],f"原名单 {totals.get(c['class_name'],c['roster'])} 人，本次统计范围 {c['roster']} 人，期末录全 {c['complete']} 人") for c in counts]
+        scope_rows.append(("合并计算口径","按学生汇总，每人计一次。漏录不记为零分。期末统计预览只计算各题已录全的学生。"))
         for i in range(0,len(scope_rows),12):
             pages.insert(i//12,Page("class_scope","合并班级与统计范围"+(f"（{i//12+1}）" if len(scope_rows)>12 else ""),scope_rows[i:i+12]))
         if any(c['attainment_contributing']!=c['roster'] for c in counts):

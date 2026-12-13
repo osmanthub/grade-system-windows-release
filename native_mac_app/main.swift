@@ -714,7 +714,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     let statisticsPDF = StatisticsPDFView(frame: NSRect(x: 0, y: 0, width: 840, height: 620))
     let statisticsZoom = NSSegmentedControl(labels: ["适合宽度", "整页"], trackingMode: .selectOne, target: nil, action: nil)
     let statisticsPageMenu = NSPopUpButton()
-    let statisticsCount = NSTextField(labelWithString: "")
+    let statisticsCount = NSTextField(wrappingLabelWithString: "")
     let statisticsMeans = NSTextField(wrappingLabelWithString: "")
     let statisticsStatus = NSTextField(wrappingLabelWithString: "")
     let statisticsEmptyMessage = NSTextField(wrappingLabelWithString: "")
@@ -956,7 +956,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         scopeControl.target = self
         scopeControl.action = #selector(selectReportScope)
         scopeControl.toolTip = "统计与输出范围独立于录入方式。成绩单保留重修生，达成度排除重修生。"
-        let row = NSStackView(views: [NSTextField(labelWithString: "录入班级"), classPopup,
+        let row = NSStackView(views: [NSTextField(labelWithString: "当前班级"), classPopup,
                                     NSTextField(labelWithString: "统计与输出"), scopeControl])
         row.alignment = .centerY
         row.spacing = 7
@@ -1084,7 +1084,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
     func groupRows(_ rows: [StudentRow], label: String? = nil) -> [[String: Any]] {
         rows.map { s in
-            var value: [String: Any] = ["student_id":s.studentId,"name":s.name,"gender":s.gender,"usual":s.usual,"scores":s.scores,"enrollment":s.enrollment]
+            var value: [String: Any] = ["student_id":s.studentId,"name":s.name,"gender":s.gender,"usual":s.usual,"scores":s.scores]
+            if s.enrollment=="重修" {value["enrollment"]="重修"}
             if let label { value["class_name"] = label }
             return value
         }
@@ -1970,7 +1971,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             button.widthAnchor.constraint(equalToConstant: 220).isActive = true
             side.addArrangedSubview(button)
         }
-        side.addArrangedSubview(helperText("PDF 按勾选项目保存。Excel 包含完整成绩、分析和图表，可用于后续同步。", width: 220))
+        side.addArrangedSubview(helperText("PDF 按所选范围保存。Excel 只统计正常修读学生，重修成绩另表保留。", width: 220))
 
         statisticsPageMenu.target = self
         statisticsPageMenu.action = #selector(selectStatisticsPage)
@@ -2089,11 +2090,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         defer { updateStatisticsPageControls() }
 
         let roster = statisticsStudents()
+        let all = allReportStudents()
+        let retakes = all.filter { $0.enrollment=="重修" }.count
+        let countLabel = retakes>0 ? "原名单 \(all.count) 人，含重修 \(retakes) 人\n统计 \(roster.count) 人" : "名单 \(roster.count) 人"
         let complete = roster.filter(hasCompleteExam)
         #if !REVIEW_BUILD && !MULTICLASS
         let missing = roster.count - complete.count
         #endif
-        statisticsCount.stringValue = "名单 \(roster.count) 人　期末录全 \(complete.count) 人"
+        statisticsCount.stringValue = "\(countLabel)　期末录全 \(complete.count) 人"
         statisticsStatus.stringValue = ""
         statisticsMeans.stringValue = ""
         statisticsStatus.textColor = .secondaryLabelColor
@@ -2114,7 +2118,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             let result = try runBackendExecutable(backend, arguments: ["statistics", url.path], currentDirectory: backend.deletingLastPathComponent())
             let note = result["message"] as? String ?? ""
             let count = result["complete"] as? Int ?? 0
-            statisticsCount.stringValue = "名单 \(roster.count) 人　期末录全 \(count) 人"
+            statisticsCount.stringValue = "\(countLabel)　期末录全 \(count) 人"
             if count > 0, let usual = result["usual"] as? String, let exam = result["exam"] as? String, let total = result["total"] as? String {
                 statisticsMeans.stringValue = "平时均分　\(usual)\n期末均分　\(exam)\n总评均分　\(total)"
             }
@@ -2195,7 +2199,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let stack = pageStack(
             in: root,
             title: "课程目标达成度分析",
-            subtitle: "封面自动引用课程信息。核对平时和期末成绩后填写教学分析，报告末尾附全班成绩明细与计算过程。"
+            subtitle: "本报告只计算正常修读学生。重修生不进入达成度正文或成绩附录，其成绩保留在成绩单和完整 Excel 中。"
         )
 
         stack.addArrangedSubview(sectionBox("课程目标达成预览", reportPreview(attainmentSummaryText, height: 340)))
@@ -4384,6 +4388,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
         let covered = Set(knowledge.flatMap { expandedQuestionIds(from: $0.questionIds) }).intersection(validIDs)
         if let issue = classIssue() { return issue }
         let intro = "课程 \(courseField.stringValue)    班级 \(outputClassName)\n正常修读 \(valid.count) 人    重修 \(allReportStudents().count-valid.count) 人不计入    试卷满分 \(paperTotal.clean) 分\n知识点已标注 \(covered.count) / \(questionScores.count) 题，可到“题型与目标”完善。\n"
+        if valid.isEmpty && !allReportStudents().isEmpty { return intro + "\n当前范围内没有正常修读学生，不能计算达成度。" }
         guard !valid.isEmpty, !questionScores.isEmpty, paperTotal > 0 else {
             return intro + "\n请先设置试题并录入成绩。教师意见可先填写保存。"
         }
@@ -5106,7 +5111,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
             "question_types": questionTypes.map { ["name": $0.name, "count": $0.count, "points": $0.points] },
             "knowledge_points": knowledgeItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
             "target_points": targetItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
-            "students": savedStudents.map { ["student_id": $0.studentId, "name": $0.name, "gender": $0.gender, "usual": $0.usual, "scores": $0.scores, "enrollment": $0.enrollment] }
+            "students": groupRows(savedStudents)
         ]
     }
 

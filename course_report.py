@@ -416,7 +416,7 @@ def render(report):
         title('各班与合并达成度对照',f'{course}     {term}',new=True)
         body('各班使用同一份试卷、同一组课程目标和相同的考核权重。合并时汇总每名学生的平时成绩和各小题得分，每人计一次。')
         if config['_enrollment_notice']:note(config['_enrollment_notice'])
-        note('表中学生均已填写学号或姓名，期末各题已录全。平时成绩计入评价时，也须逐人录全。空白预留行不计入人数。')
+        note('名单人数包含重修生。有效人数只计正常修读学生。参与评价的平时成绩与期末各题均已录全，空白预留行不计入人数。')
         cohorts=[(name,[r for r in records if r['class_name']==name]) for name in config['class_names']]+[('全部班级合并',records)]
         t=table([45,18,23,26,27,27],len(cohorts)+1)
         setrow(t,0,['班级','名单人数','有效人数','平时均分','期末均分','综合达成度'],'lrrrrr',24,9.5,True,line=5)
