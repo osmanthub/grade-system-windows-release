@@ -25,7 +25,7 @@ from student_import_plan import run_payload
 
 def example_config(directory: Path) -> dict:
     """Exercise the same combined-import dispatch used by both desktop clients."""
-    source = ROOT / 'docs/审核示例_v2.3.3/模拟成绩_三班.txt'
+    source = ROOT / 'docs/审核示例_v2.3.4/模拟成绩_三班.txt'
     assert source.read_bytes().startswith(b'\xef\xbb\xbf')
     names = ['示例一班', '示例二班', '示例三班']
     empty = [dict(id=f'example-{i}', class_name=name, students=[], report_notes={})
@@ -125,7 +125,7 @@ def validate(directory: Path) -> dict:
     assert all_stats['roster'] == 6 and all_stats['total'] == '80.50 分'
     assert analyze(dict(config, enrollment_scope='all'), questions, {}, targets).attainment == D('.786')
     assert config == original
-    summary = dict(version='2.3.3', fictional=True, classes=3, entered_students=6,
+    summary = dict(version='2.3.4', fictional=True, classes=3, entered_students=6,
                    retake_students=1, counted_students=5,
                    final_scores_all=[100,80,60,80,70,90], total_scores_all=totals,
                    usual_mean=80, final_mean=78, total_mean=78.6,
@@ -138,5 +138,5 @@ def validate(directory: Path) -> dict:
 
 
 if __name__ == '__main__':
-    folder = Path(tempfile.mkdtemp(prefix='grade-example-233-'))
+    folder = Path(tempfile.mkdtemp(prefix='grade-example-234-'))
     print(json.dumps(validate(folder), ensure_ascii=False, indent=2))

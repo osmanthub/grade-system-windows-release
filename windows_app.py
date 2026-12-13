@@ -18,7 +18,7 @@ from backend_generate import run as run_backend_generation
 from backend_import_workbook import read_workbook
 
 
-APP_VERSION = "2.3.3"
+APP_VERSION = "2.3.4"
 APP_TITLE = f"学生一体化成绩系统 · 同事审核版 v{APP_VERSION}"
 
 

@@ -140,7 +140,7 @@ def _render(pages, config, missing):
     pdf = canvas.Canvas(output, pagesize=(WIDTH, HEIGHT), pageCompression=1, invariant=1)
     pdf.setTitle("学生成绩统计报告")
     pdf.setAuthor("")
-    pdf.setCreator("学生一体化成绩系统 2.3.3")
+    pdf.setCreator("学生一体化成绩系统 2.3.4")
     font = _font()
     generated = str(config.get("generated_at") or datetime.now().strftime("%Y-%m-%d %H:%M"))
 

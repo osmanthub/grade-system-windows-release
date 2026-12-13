@@ -29,7 +29,7 @@ def format_review_feedback(version,system,local_time,stage,category,problem,step
         '问题或建议：',str(problem).strip(),'',
         '操作步骤：',str(steps).strip() or '未填写','',
         '期望结果：',str(expected).strip() or '未填写','',
-        '请勿填写真实学生信息。复制后可在微信中粘贴，发送给试用邀请人。',
+        '请勿填写真实学生信息。请通过微信将使用反馈发给作者。',
         '本反馈由使用者主动复制或保存，程序不会自动发送。',''])
 
 class ReviewFeatures:
@@ -75,16 +75,16 @@ class ReviewFeatures:
         if self.feedback_window is not None and self.feedback_window.winfo_exists():
             self.feedback_window.deiconify();self.feedback_window.lift();self.feedback_problem.focus_set();return
         dialog=tk.Toplevel(self);self.feedback_window=dialog
-        dialog.title(f'使用反馈 · 同事审核版 v{APP_VERSION}')
+        dialog.title(f'将使用反馈发给作者 · 同事审核版 v{APP_VERSION}')
         dialog.geometry('730x690');dialog.minsize(650,620);dialog.transient(self)
         dialog.protocol('WM_DELETE_WINDOW',self.close_feedback)
         release,version,*_=platform.win32_ver()
         system='Windows '+(' '.join(x for x in (release,version) if x) or '（系统版本未提供）')
         self.feedback_metadata=dict(version=APP_VERSION,system=system,local_time=datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
         frame=ttk.Frame(dialog,padding=16);frame.pack(fill='both',expand=True)
-        ttk.Label(frame,text='使用反馈',font=('Microsoft YaHei UI',14,'bold')).pack(anchor='w')
+        ttk.Label(frame,text='将使用反馈发给作者',font=('Microsoft YaHei UI',14,'bold')).pack(anchor='w')
         ttk.Label(frame,text=f"同事审核版 v{APP_VERSION}　{system}\n本地时间：{self.feedback_metadata['local_time']}",wraplength=660).pack(anchor='w',pady=(4,10))
-        ttk.Label(frame,text='请勿填写真实学生信息。复制后可在微信中粘贴，发送给试用邀请人。\n只包含下方填写内容和版本、系统版本、本地时间；不读取成绩、文件路径、账号或日志，不会自动发送。',wraplength=660,foreground='#765018').pack(fill='x',pady=(0,10))
+        ttk.Label(frame,text='请勿填写真实学生信息。请通过微信将使用反馈发给作者。\n只包含下方填写内容和版本、系统版本、本地时间；不读取成绩、文件路径、账号或日志，不会自动发送。',wraplength=660,foreground='#765018').pack(fill='x',pady=(0,10))
         selectors=ttk.Frame(frame);selectors.pack(fill='x',pady=(0,8));selectors.columnconfigure(1,weight=1);selectors.columnconfigure(3,weight=1)
         page=self.notebook.index(self.notebook.select())
         self.feedback_stage=tk.StringVar(value=FEEDBACK_STAGES[page+1] if 0<=page<5 else '其他')
@@ -115,7 +115,7 @@ class ReviewFeatures:
     def copy_feedback(self):
         try:
             text=self.feedback_text();self.clipboard_clear();self.clipboard_append(text)
-            self.feedback_notice.set('已复制。请在微信中粘贴，发送给试用邀请人。')
+            self.feedback_notice.set('已复制。请在微信中粘贴，将使用反馈发给作者。')
         except ValueError as exc:self.feedback_notice.set(str(exc));self.feedback_problem.focus_set()
         except tk.TclError:self.feedback_notice.set('未能复制，请重试或保存为 TXT。')
 
@@ -127,7 +127,7 @@ class ReviewFeatures:
         if not path:return
         try:
             Path(path).write_text(text,encoding='utf-8-sig')
-            self.feedback_notice.set('已保存反馈 TXT，可通过微信发送给试用邀请人。')
+            self.feedback_notice.set('已保存使用反馈。请用微信把 TXT 文件发给作者。')
         except OSError:self.feedback_notice.set('保存失败，请检查保存位置后重试。')
 
     def close_feedback(self):

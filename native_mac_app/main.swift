@@ -699,7 +699,7 @@ enum AppTheme {
 #if REVIEW_BUILD
 // This sheet has no reference to a course, a roster or a report. Only its own fields are exported.
 final class ReviewFeedback: NSObject {
-    static let version = "2.3.3"
+    static let version = "2.3.4"
     let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 584, height: 548), styleMask: [.titled], backing: .buffered, defer: false)
     let stage = NSPopUpButton()
     let category = NSPopUpButton()
@@ -719,7 +719,7 @@ final class ReviewFeedback: NSObject {
 
     override init() {
         super.init()
-        panel.title = "使用反馈 · 同事审核版 v\(Self.version)"
+        panel.title = "将使用反馈发给作者 · 同事审核版 v\(Self.version)"
         panel.isReleasedWhenClosed = false
         panel.isRestorable = false
         let stack = NSStackView()
@@ -728,7 +728,7 @@ final class ReviewFeedback: NSObject {
         stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 22, bottom: 18, right: 22)
         stack.widthAnchor.constraint(equalToConstant: 584).isActive = true
-        let title = NSTextField(labelWithString: "使用反馈")
+        let title = NSTextField(labelWithString: "将使用反馈发给作者")
         title.font = .boldSystemFont(ofSize: 18)
         details.font = .systemFont(ofSize: 12)
         details.textColor = .secondaryLabelColor
@@ -795,7 +795,7 @@ final class ReviewFeedback: NSObject {
         }
         updateMetadata(Date())
         notice.textColor = .labelColor
-        notice.stringValue = "复制后粘贴到微信，或将 TXT 文件发给邀请您试用的老师。"
+        notice.stringValue = "请通过微信将使用反馈发给作者，可粘贴文字或发送 TXT 文件。"
         parent.beginSheet(panel)
         panel.makeFirstResponder(problem)
     }
@@ -823,13 +823,13 @@ final class ReviewFeedback: NSObject {
         clipboard.clearContents()
         let ok = clipboard.setString(text, forType: .string)
         notice.textColor = ok ? .systemGreen : .systemRed
-        notice.stringValue = ok ? "已复制。请在微信中粘贴，发送给邀请您试用的老师。" : "复制失败，请改用“保存为 TXT”。"
+        notice.stringValue = ok ? "已复制。请在微信中粘贴，将使用反馈发给作者。" : "复制失败，请改用“保存为 TXT”。"
     }
     func write(_ text: String, to url: URL) {
         do {
             try Data(("\u{FEFF}" + text).utf8).write(to: url, options: .atomic)
             notice.textColor = .systemGreen
-            notice.stringValue = "已保存反馈。请用微信发送这个 TXT 文件。"
+            notice.stringValue = "已保存使用反馈。请用微信把 TXT 文件发给作者。"
         } catch {
             notice.textColor = .systemRed
             notice.stringValue = "保存失败，请检查保存位置或使用“复制反馈”。"
