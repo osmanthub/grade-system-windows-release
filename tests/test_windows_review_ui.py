@@ -551,6 +551,8 @@ class WindowsReviewTest(unittest.TestCase):
     def test_feedback_required_field_current_page_and_all_pages_button(self):
         from windows_review_ui import FEEDBACK_STAGES
         c=self.app;c.apply_config_dict(self.config())
+        c.geometry('1160x720');c.update()
+        self.addCleanup(c.geometry,'1320x860')
         for index in range(5):
             c.notebook.select(index);c.update()
             self.assertTrue(c.feedback_button.winfo_ismapped())
@@ -558,6 +560,10 @@ class WindowsReviewTest(unittest.TestCase):
             if c.feedback_window is not None and c.feedback_window.winfo_exists():c.feedback_window.destroy()
             c.feedback_window=None;c.feedback_button.invoke();c.update()
             self.assertEqual(c.feedback_stage.get(),FEEDBACK_STAGES[index+1])
+            c.feedback_window.geometry('650x620');c.update()
+            for widget in (c.feedback_copy_button,c.feedback_save_button,c.feedback_problem,c.feedback_steps,c.feedback_expected):
+                self.assertTrue(widget.winfo_ismapped(),str(widget))
+                self.assertGreater(widget.winfo_height(),10)
             c.close_feedback()
         c.open_feedback();c.clipboard_clear();c.clipboard_append('反馈未填写前的剪贴板')
         c.feedback_copy_button.invoke()

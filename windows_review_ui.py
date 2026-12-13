@@ -64,10 +64,11 @@ class ReviewFeatures:
         self._class_toolbar()
         self.notebook.bind('<<NotebookTabChanged>>', self.tab_changed)
         for variable in self.review_fields.values(): variable.trace_add('write',lambda *_:self.schedule_autosave())
-        status=ttk.Frame(self);status.pack(fill='x',padx=16,pady=(0,4))
-        ttk.Label(status,textvariable=self.save_status,anchor='w').pack(side='left',fill='x',expand=True)
+        # Reserve space before the notebook, whose requested size can exceed a laptop screen.
+        status=ttk.Frame(self);status.pack(side='bottom',before=self.notebook,fill='x',padx=16,pady=(0,4))
         self.feedback_button=ttk.Button(status,text='使用反馈',command=self.open_feedback)
         self.feedback_button.pack(side='right')
+        ttk.Label(status,textvariable=self.save_status,anchor='w').pack(side='left',fill='x',expand=True)
         self.feedback_window=None
 
     def open_feedback(self):
@@ -91,17 +92,17 @@ class ReviewFeatures:
         for column,title,variable,values in [(0,'使用环节',self.feedback_stage,FEEDBACK_STAGES),(2,'反馈类型',self.feedback_type,FEEDBACK_TYPES)]:
             ttk.Label(selectors,text=title).grid(row=0,column=column,padx=(0,6))
             ttk.Combobox(selectors,textvariable=variable,values=values,state='readonly',width=19).grid(row=0,column=column+1,sticky='ew',padx=(0,10))
+        buttons=ttk.Frame(frame);buttons.pack(side='bottom',fill='x',pady=(6,0))
+        self.feedback_notice=tk.StringVar()
+        ttk.Label(frame,textvariable=self.feedback_notice,foreground='#765018',wraplength=600).pack(side='bottom',fill='x',pady=(7,3))
         fields=[]
-        for title,height in [('问题或建议（必填）',6),('操作步骤（选填）',4),('期望结果（选填）',3)]:
+        for title,height in [('问题或建议（必填）',3),('操作步骤（选填）',2),('期望结果（选填）',2)]:
             ttk.Label(frame,text=title).pack(anchor='w',pady=(5,2))
             holder=ttk.Frame(frame);holder.pack(fill='both',expand=True)
             editor=tk.Text(holder,height=height,wrap='word',undo=True,font=('Microsoft YaHei UI',10))
             scroll=ttk.Scrollbar(holder,orient='vertical',command=editor.yview);editor.configure(yscrollcommand=scroll.set)
             scroll.pack(side='right',fill='y');editor.pack(side='left',fill='both',expand=True);fields.append(editor)
         self.feedback_problem,self.feedback_steps,self.feedback_expected=fields
-        self.feedback_notice=tk.StringVar()
-        ttk.Label(frame,textvariable=self.feedback_notice,foreground='#765018',wraplength=660).pack(fill='x',pady=(7,3))
-        buttons=ttk.Frame(frame);buttons.pack(fill='x',pady=(6,0))
         self.feedback_copy_button=ttk.Button(buttons,text='复制反馈',command=self.copy_feedback);self.feedback_copy_button.pack(side='left',padx=(0,8))
         self.feedback_save_button=ttk.Button(buttons,text='保存为 TXT…',command=self.save_feedback);self.feedback_save_button.pack(side='left')
         ttk.Button(buttons,text='关闭',command=self.close_feedback).pack(side='right')
