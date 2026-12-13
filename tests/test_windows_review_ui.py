@@ -520,7 +520,7 @@ class WindowsReviewTest(unittest.TestCase):
         c.feedback_window=None
         with patch('windows_review_ui.platform.win32_ver',return_value=('11','10.0.22631','','')):
             c.feedback_button.invoke();c.update()
-        self.assertIn('v2.3.4',c.title());self.assertIn('v2.3.4',c.feedback_window.title())
+        self.assertIn('v2.3.5',c.title());self.assertIn('v2.3.5',c.feedback_window.title())
         self.assertEqual(c.feedback_stage.get(),'成绩录入')
         self.assertEqual(c.feedback_type.get(),'使用问题')
         c.feedback_type.set('改进建议')
@@ -529,7 +529,7 @@ class WindowsReviewTest(unittest.TestCase):
         c.feedback_expected.insert('1.0','希望看清当前录入位置。')
         c.feedback_copy_button.invoke();c.update()
         text=c.clipboard_get()
-        self.assertIn('版本：v2.3.4',text);self.assertIn('系统：Windows 11 10.0.22631',text)
+        self.assertIn('版本：v2.3.5',text);self.assertIn('系统：Windows 11 10.0.22631',text)
         self.assertIn('本地时间：',text);self.assertIn('使用环节：成绩录入',text)
         self.assertIn('反馈类型：改进建议',text);self.assertIn('建议放大录入格。',text)
         self.assertIn('微信',c.feedback_notice.get())
@@ -540,7 +540,7 @@ class WindowsReviewTest(unittest.TestCase):
         destination=Path(self.scratch.name)/'feedback-ui.txt'
         with patch('windows_review_ui.filedialog.asksaveasfilename',return_value=str(destination)) as choose:
             c.feedback_save_button.invoke()
-            self.assertRegex(choose.call_args.kwargs['initialfile'],r'v2\.3\.4_\d{8}_\d{6}\.txt$')
+            self.assertRegex(choose.call_args.kwargs['initialfile'],r'v2\.3\.5_\d{8}_\d{6}\.txt$')
         self.assertIn('发给作者',c.feedback_notice.get())
         self.assertTrue(destination.read_bytes().startswith(codecs.BOM_UTF8))
         self.assertEqual(destination.read_text(encoding='utf-8-sig'),text)
@@ -648,10 +648,10 @@ class WindowsReviewTest(unittest.TestCase):
 class HeadlessRoutingTest(unittest.TestCase):
     def test_feedback_formatter_is_explicit_and_requires_problem(self):
         from windows_review_ui import format_review_feedback
-        metadata=dict(version='2.3.4',system='Windows 11 10.0.22631',local_time='2026-12-13 10:00:00',stage='基本设置',category='使用问题')
+        metadata=dict(version='2.3.5',system='Windows 11 10.0.22631',local_time='2026-12-13 10:00:00',stage='基本设置',category='使用问题')
         with self.assertRaises(ValueError):format_review_feedback(**metadata,problem='  ')
         text=format_review_feedback(**metadata,problem='找不到按钮。')
-        self.assertIn('版本：v2.3.4',text)
+        self.assertIn('版本：v2.3.5',text)
         self.assertIn('操作步骤：\n未填写',text);self.assertIn('期望结果：\n未填写',text)
         self.assertIn('不会自动发送',text);self.assertIn('请勿填写真实学生信息',text)
 

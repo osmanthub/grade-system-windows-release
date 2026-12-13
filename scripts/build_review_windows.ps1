@@ -51,10 +51,10 @@ try {
         Start-Sleep -Milliseconds 500
         $proc.Refresh()
         if ($proc.HasExited) {throw 'App quit on launch'}
-        if ($proc.MainWindowTitle -like '*2.3.4*' -and $proc.Responding) {break}
+        if ($proc.MainWindowTitle -like '*2.3.5*' -and $proc.Responding) {break}
     }
     Write-Host "Installed title: $($proc.MainWindowTitle)"
-    if ($proc.MainWindowTitle -notlike '*2.3.4*' -or !$proc.Responding) { throw 'No running review window' }
+    if ($proc.MainWindowTitle -notlike '*2.3.5*' -or !$proc.Responding) { throw 'No running review window' }
     foreach ($f in (Get-ChildItem $env:APPDATA -Recurse -File -Filter '*.json' -ErrorAction SilentlyContinue)) {
         $data = Get-Content -Raw -LiteralPath $f.FullName | ConvertFrom-Json
         if ($data.course_name -or $data.class_name -or $data.term -or ($data.students | Where-Object { $_.name -or $_.student_id -or $_.usual -or ($_.scores | Where-Object { $_ }) })) { throw 'First launch contains course, roster or grades' }

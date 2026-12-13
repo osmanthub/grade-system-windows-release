@@ -14,6 +14,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from backend_generate import run as run_backend_generation, safe_filename, make_questions, make_groups, invert_groups
 from statistics_pdf import preview_statistics, SECTIONS
+from windows_scroll import PageScroll
 from student_import_plan import run_payload
 
 FEEDBACK_STAGES=('安装与启动','基本设置','题型与目标','成绩录入','成绩统计报告','课程目标达成度分析','其他')
@@ -60,6 +61,7 @@ class ReviewFeatures:
         self.stats_page = 0
         self.preview_job = None
         self._unreadable_draft = False
+        self.page_scroll=PageScroll(self)
         super()._build_ui()
         self._class_toolbar()
         self.notebook.bind('<<NotebookTabChanged>>', self.tab_changed)
@@ -74,7 +76,7 @@ class ReviewFeatures:
     def open_feedback(self):
         if self.feedback_window is not None and self.feedback_window.winfo_exists():
             self.feedback_window.deiconify();self.feedback_window.lift();self.feedback_problem.focus_set();return
-        dialog=tk.Toplevel(self);self.feedback_window=dialog
+        dialog=tk.Toplevel(self);self.page_scroll.watch(dialog);self.feedback_window=dialog
         dialog.title(f'将使用反馈发给作者 · 同事审核版 v{APP_VERSION}')
         dialog.geometry('730x690');dialog.minsize(650,620);dialog.transient(self)
         dialog.protocol('WM_DELETE_WINDOW',self.close_feedback)
@@ -100,7 +102,7 @@ class ReviewFeatures:
             ttk.Label(frame,text=title).pack(anchor='w',pady=(5,2))
             holder=ttk.Frame(frame);holder.pack(fill='both',expand=True)
             editor=tk.Text(holder,height=height,wrap='word',undo=True,font=('Microsoft YaHei UI',10))
-            scroll=ttk.Scrollbar(holder,orient='vertical',command=editor.yview);editor.configure(yscrollcommand=scroll.set)
+            scroll=ttk.Scrollbar(holder,orient='vertical',command=editor.yview);scroll._vertical_view=editor;editor.configure(yscrollcommand=scroll.set)
             scroll.pack(side='right',fill='y');editor.pack(side='left',fill='both',expand=True);fields.append(editor)
         self.feedback_problem,self.feedback_steps,self.feedback_expected=fields
         self.feedback_copy_button=ttk.Button(buttons,text='复制反馈',command=self.copy_feedback);self.feedback_copy_button.pack(side='left',padx=(0,8))
@@ -161,6 +163,7 @@ class ReviewFeatures:
         for key,title,width in [('name','教学班',260),('rows','录入行数',100),('roster','有效名单',100),('exam','期末录全',100),('usual','平时已录',100)]:
             self.class_settings_table.heading(key,text=title);self.class_settings_table.column(key,width=width,minwidth=70,stretch=True)
         scroll=ttk.Scrollbar(tableframe,orient='vertical',command=self.class_settings_table.yview)
+        scroll._vertical_view=self.class_settings_table
         self.class_settings_table.configure(yscrollcommand=scroll.set);scroll.pack(side='right',fill='y');self.class_settings_table.pack(fill='x',expand=True)
         self.class_settings_table.bind('<<TreeviewSelect>>',self.settings_class_selected)
         edit=ttk.Frame(section);edit.pack(fill='x',pady=7);edit.columnconfigure(1,weight=1)
@@ -341,6 +344,7 @@ class ReviewFeatures:
         if getattr(self,'frozen_class_table',None):self.frozen_class_table.destroy();self.frozen_class_table=None
         self._table_combined=self.combined_entry()
         super().configure_student_table()
+        self.student_table_container.master._vertical_view=self.student_table
         if self.combined_entry():
             self.frozen_class_table=ttk.Treeview(self.student_table_container,columns=('class',),show='headings',height=18,style='Scores.Treeview',selectmode='none')
             self.frozen_class_table.heading('class',text='所属教学班（只读）')
@@ -351,7 +355,7 @@ class ReviewFeatures:
             self.student_table_container.columnconfigure(0,weight=0);self.student_table_container.columnconfigure(1,weight=1)
             self.student_table.configure(yscrollcommand=self.sync_entry_scroll)
             self.student_yscroll.configure(command=self.student_table.yview)
-            self.frozen_class_table.bind('<MouseWheel>',lambda e:self.student_table.yview_scroll(-int(e.delta/120),'units'))
+            self.frozen_class_table._vertical_view=self.student_table
             self.frozen_class_table.bind('<Button-1>',lambda e:'break')
         else:
             self.student_table_container.columnconfigure(0,weight=1);self.student_table_container.columnconfigure(1,weight=0)
@@ -475,9 +479,13 @@ class ReviewFeatures:
         body=ttk.Frame(main);body.pack(fill='both',expand=True)
         self.statistics_canvas=tk.Canvas(body,bg='#e9ecef',highlightthickness=0)
         scroll=ttk.Scrollbar(body,orient='vertical',command=self.statistics_canvas.yview);scroll.pack(side='right',fill='y')
-        self.statistics_canvas.configure(yscrollcommand=scroll.set);self.statistics_canvas.pack(fill='both',expand=True)
+        self.statistics_scrollbar=scroll
+        self.statistics_layout=[];self.statistics_images={}
+        self.statistics_layout_key=None;self.statistics_render_job=None
+        self.statistics_canvas.configure(yscrollcommand=self._statistics_scrolled)
+        self.statistics_canvas.pack(fill='both',expand=True)
         self.statistics_canvas.bind('<Configure>',self.schedule_render)
-        self.statistics_canvas.bind('<MouseWheel>',lambda e:self.statistics_canvas.yview_scroll(-int(e.delta/120),'units'))
+        frame._vertical_view=self.statistics_canvas
         return frame
 
     def statistics_selection_changed(self):self.refresh_statistics();self.schedule_autosave()
@@ -492,6 +500,13 @@ class ReviewFeatures:
     def refresh_statistics(self):
         if not hasattr(self,'statistics_canvas'):return
         self.statistics_data=b''
+        for name in ('preview_job','statistics_render_job'):
+            pending=getattr(self,name,None)
+            if pending:self.after_cancel(pending);setattr(self,name,None)
+        self.statistics_layout=[];self.statistics_images={};self.statistics_layout_key=None
+        self.statistics_image=None
+        self.statistics_canvas.configure(scrollregion=(0,0,0,0))
+        self.statistics_canvas.yview_moveto(0)
         if self.statistics_document:self.statistics_document.close();self.statistics_document=None
         self.statistics_canvas.delete('all');self.statistics_page_menu['values']=[]
         self.statistics_page_menu.set('');self.stats_page=0
@@ -519,29 +534,97 @@ class ReviewFeatures:
 
     def show_statistics_page(self,index):
         if not self.statistics_document:return
-        self.stats_page=max(0,min(index,len(self.statistics_document)-1))
+        self._layout_statistics_pages()
+        index=max(0,min(index,len(self.statistics_document)-1))
+        top=self.statistics_layout[index]['top']-12
+        self.statistics_canvas.yview_moveto(top/self.statistics_total_height)
+        self._update_statistics_location()
+        self._paint_statistics_pages()
+
+    def _update_statistics_location(self):
+        if not self.statistics_layout:return
+        # The page crossing the upper reading line is current. A page gap
+        # remains scrollable and does not force the canvas to snap to a page.
+        from bisect import bisect_right
+        line=self.statistics_canvas.canvasy(0)+24
+        starts=[page['top'] for page in self.statistics_layout]
+        self.stats_page=max(0,min(bisect_right(starts,line)-1,len(starts)-1))
         self.statistics_page_menu.current(self.stats_page)
         self.previous_button.state(['!disabled'] if self.stats_page>0 else ['disabled'])
-        self.next_button.state(['!disabled'] if self.stats_page<len(self.statistics_document)-1 else ['disabled'])
-        self.statistics_canvas.yview_moveto(0);self.render_statistics_page()
+        self.next_button.state(['!disabled'] if self.stats_page<len(starts)-1 else ['disabled'])
 
-    def render_statistics_page(self):
-        self.preview_job=None
+    def _statistics_scrolled(self,first,last):
+        self.statistics_scrollbar.set(first,last)
+        self._update_statistics_location()
+        if self.statistics_layout and self.statistics_render_job is None:
+            self.statistics_render_job=self.after_idle(self._paint_statistics_pages)
+
+    def _layout_statistics_pages(self):
         if not self.statistics_document:return
-        from PIL import ImageTk
-        page=self.statistics_document[self.stats_page]
-        try:
-            width,height=page.get_size();cw=max(200,self.statistics_canvas.winfo_width()-24);ch=max(200,self.statistics_canvas.winfo_height()-24)
+        canvas=self.statistics_canvas
+        cw=max(200,canvas.winfo_width()-24);ch=max(200,canvas.winfo_height()-24)
+        key=(id(self.statistics_document),cw,ch,self.stats_zoom.get())
+        if self.statistics_layout_key==key:return
+        old=self.statistics_layout
+        index=min(self.stats_page,len(old)-1) if old else 0
+        fraction=(canvas.canvasy(0)-old[index]['top'])/old[index]['height'] if old else 0
+        layout=[];top=12
+        for i in range(len(self.statistics_document)):
+            page=self.statistics_document[i]
+            try:width,height=page.get_size()
+            finally:page.close()
             factor=cw/width
             if self.stats_zoom.get()=='整页':factor=min(factor,ch/height)
-            bitmap=page.render(scale=factor)
-            try:self.statistics_image=ImageTk.PhotoImage(bitmap.to_pil().copy(),master=self)
-            finally:bitmap.close()
-            self.statistics_canvas.delete('all')
-            x=max(12,(self.statistics_canvas.winfo_width()-self.statistics_image.width())//2)
-            self.statistics_canvas.create_image(x,12,image=self.statistics_image,anchor='nw')
-            self.statistics_canvas.configure(scrollregion=(0,0,self.statistics_canvas.winfo_width(),self.statistics_image.height()+24))
-        finally:page.close()
+            pw=math.ceil(width*factor);ph=math.ceil(height*factor)
+            layout.append(dict(top=top,height=ph,width=pw,factor=factor))
+            top+=ph+24
+        canvas.delete('all');self.statistics_images={};self.statistics_image=None
+        self.statistics_layout=layout;self.statistics_layout_key=key
+        self.statistics_total_height=top-12
+        for page in layout:
+            x=max(12,(canvas.winfo_width()-page['width'])//2)
+            canvas.create_rectangle(x,page['top'],x+page['width'],page['top']+page['height'],
+                                    fill='white',outline='#d0d0d0')
+        canvas.configure(scrollregion=(0,0,max(canvas.winfo_width(),cw+24),self.statistics_total_height))
+        if old:
+            target=layout[min(index,len(layout)-1)]
+            canvas.yview_moveto(max(0,target['top']+fraction*target['height'])/self.statistics_total_height)
+        self._update_statistics_location()
+
+    def render_statistics_page(self):
+        if self.preview_job:self.after_cancel(self.preview_job);self.preview_job=None
+        if not self.statistics_document:return
+        self._layout_statistics_pages()
+        self._paint_statistics_pages()
+
+    def _paint_statistics_pages(self):
+        if self.statistics_render_job:
+            self.after_cancel(self.statistics_render_job);self.statistics_render_job=None
+        if not self.statistics_document or not self.statistics_layout:return
+        from PIL import ImageTk
+        canvas=self.statistics_canvas
+        top=canvas.canvasy(0);bottom=top+canvas.winfo_height()
+        visible=[i for i,page in enumerate(self.statistics_layout)
+                 if page['top']+page['height']>=top and page['top']<=bottom]
+        if not visible:return
+        wanted=set(range(max(0,visible[0]-1),min(len(self.statistics_layout),visible[-1]+2)))
+        for i in list(self.statistics_images):
+            if i not in wanted:
+                item,_=self.statistics_images.pop(i);canvas.delete(item)
+        for i in sorted(wanted):
+            if i in self.statistics_images:continue
+            placement=self.statistics_layout[i]
+            page=self.statistics_document[i]
+            try:
+                bitmap=page.render(scale=placement['factor'])
+                try:image=ImageTk.PhotoImage(bitmap.to_pil().copy(),master=self)
+                finally:bitmap.close()
+            finally:page.close()
+            x=max(12,(canvas.winfo_width()-image.width())//2)
+            item=canvas.create_image(x,placement['top'],image=image,anchor='nw')
+            self.statistics_images[i]=(item,image)
+        self._update_statistics_location()
+        self.statistics_image=self.statistics_images[self.stats_page][1]
 
     def save_statistics_pdf(self):
         if not self.statistics_data:return
@@ -872,7 +955,7 @@ class ReviewFeatures:
         selected=self.question_type_table.selection()
         if not selected:messagebox.showinfo('请选择题型','先点选需要设置的一行题型。');return
         row=int(selected[0]);kind=self.question_types[row]
-        dialog=tk.Toplevel(self);dialog.title(kind.name+' · 小题满分');dialog.transient(self);dialog.grab_set()
+        dialog=tk.Toplevel(self);self.page_scroll.watch(dialog);dialog.title(kind.name+' · 小题满分');dialog.transient(self);dialog.grab_set()
         frame=ttk.Frame(dialog,padding=18);frame.pack(fill='both',expand=True)
         number=tk.StringVar(value=str(kind.count))
         ttk.Label(frame,text='小题数量').pack(anchor='w');ttk.Entry(frame,textvariable=number).pack(fill='x',pady=(4,10))

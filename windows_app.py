@@ -18,7 +18,7 @@ from backend_generate import run as run_backend_generation
 from backend_import_workbook import read_workbook
 
 
-APP_VERSION = "2.3.4"
+APP_VERSION = "2.3.5"
 APP_TITLE = f"学生一体化成绩系统 · 同事审核版 v{APP_VERSION}"
 
 
@@ -425,14 +425,29 @@ class GradeWindowsApp(tk.Tk):
     def _scrollable_tab(self, parent) -> tuple[ttk.Frame, ttk.Frame]:
         outer = ttk.Frame(parent)
         canvas = tk.Canvas(outer, highlightthickness=0)
+        outer._vertical_view = canvas
         scrollbar = ttk.Scrollbar(outer, orient=tk.VERTICAL, command=canvas.yview)
         content = ttk.Frame(canvas, padding=16)
         window_id = canvas.create_window((0, 0), window=content, anchor="nw")
-        canvas.configure(yscrollcommand=scrollbar.set)
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        horizontal = ttk.Scrollbar(outer, orient=tk.HORIZONTAL, command=canvas.xview)
+        canvas.configure(yscrollcommand=scrollbar.set, xscrollcommand=horizontal.set)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        content.bind("<Configure>", lambda event: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window_id, width=event.width))
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        def fit_content(event):
+            width = max(1, canvas.winfo_width())
+            needed = content.winfo_reqwidth()
+            wanted = max(needed, width)
+            if int(float(canvas.itemcget(window_id, "width") or 0)) != wanted:
+                canvas.itemconfigure(window_id, width=wanted)
+            if needed > width and not horizontal.winfo_manager():
+                horizontal.pack(side=tk.BOTTOM, fill=tk.X, before=canvas)
+            elif needed <= width and horizontal.winfo_manager():
+                horizontal.pack_forget()
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        content.bind("<Configure>", fit_content)
+        canvas.bind("<Configure>", fit_content)
         return outer, content
 
     def _heading(self, parent, title: str, subtitle: str) -> None:

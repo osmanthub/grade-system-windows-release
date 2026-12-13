@@ -2,7 +2,7 @@ name: Windows review build
 on:
   workflow_dispatch:
   push:
-    branches: [codex/review-v2.3.4]
+    branches: [codex/review-v2.3.5]
     tags: ["windows-v*"]
 permissions:
   contents: read
@@ -24,6 +24,9 @@ jobs:
           cache-dependency-path: requirements-review.txt
       - name: Dependencies
         run: python -m pip install -r requirements-review.txt
+      - name: Test Windows page, grid, touch and continuous PDF navigation
+        timeout-minutes: 3
+        run: python -m unittest discover -s tests -p test_windows_scroll.py -v
       - name: Verify report outputs
         run: python scripts/review_parity.py windows-parity.json
       - name: Check the fictional three-class example in the user manual
@@ -45,7 +48,7 @@ jobs:
         run: ./scripts/build_review_windows.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: GradeSystem-2.3.4-Windows-x64
+          name: GradeSystem-2.3.5-Windows-x64
           if-no-files-found: error
           retention-days: 5
           path: |
