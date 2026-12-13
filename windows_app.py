@@ -18,7 +18,7 @@ from backend_generate import run as run_backend_generation
 from backend_import_workbook import read_workbook
 
 
-APP_TITLE = "学生一体化成绩系统 · 同事审核版 2.3.0"
+APP_TITLE = "学生一体化成绩系统 · 同事审核版 2.3.1"
 
 
 @dataclass

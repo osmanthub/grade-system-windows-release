@@ -2,7 +2,7 @@ name: Windows review build
 on:
   workflow_dispatch:
   push:
-    branches: [codex/review-v2.3.0]
+    branches: [codex/review-v2.3.1]
     tags: ["windows-v*"]
 permissions:
   contents: read
@@ -38,7 +38,7 @@ jobs:
         run: ./scripts/build_review_windows.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: GradeSystem-2.3.0-Windows-x64
+          name: GradeSystem-2.3.1-Windows-x64
           if-no-files-found: error
           retention-days: 5
           path: |

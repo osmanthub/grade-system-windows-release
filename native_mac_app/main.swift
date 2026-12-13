@@ -853,9 +853,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             defer: false
         )
         #if REVIEW_BUILD
-        window.title = "学生一体化成绩系统 · 同事审核版 v2.3.0"
+        window.title = "学生一体化成绩系统 · 同事审核版 v2.3.1"
         #else
-        window.title = "学生一体化成绩系统 · v2.3.0"
+        window.title = "学生一体化成绩系统 · v2.3.1"
         #endif
         window.minSize = NSSize(width: 1200, height: 780)
         window.backgroundColor = AppTheme.pageBackground
@@ -955,12 +955,11 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         scopeControl.target = self
         scopeControl.action = #selector(selectReportScope)
         scopeControl.toolTip = "成绩单、Excel、统计 PDF 及达成度 Word 使用此范围。录入和名单导入始终只影响当前班。"
-        let add = actionButton("新增教学班", action: #selector(addTeachingClass), tooltip: "共用课程、题型、分值、目标和权重，单独保存名单、成绩和分析意见。")
-        let row = NSStackView(views: [NSTextField(labelWithString: "录入班级"), classPopup, add,
+        let row = NSStackView(views: [NSTextField(labelWithString: "录入班级"), classPopup,
                                     NSTextField(labelWithString: "统计与输出"), scopeControl])
         row.alignment = .centerY
         row.spacing = 7
-        row.setCustomSpacing(16, after: add)
+        row.setCustomSpacing(16, after: classPopup)
         syncClassControls()
         return row
     }
@@ -973,12 +972,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             classPopup.lastItem?.representedObject = group.id
             if group.id == activeClassID { classPopup.selectItem(at: i) }
         }
-        if all.count > 1 {
-            classPopup.menu?.addItem(.separator())
-            let remove = NSMenuItem(title: "移除当前教学班…", action: #selector(removeTeachingClass), keyEquivalent: "")
-            remove.target = self
-            classPopup.menu?.addItem(remove)
-        }
+        refreshClassTable(all)
         scopeControl.selectedSegment = combined ? 1 : 0
         scopeControl.setEnabled(all.count > 1, forSegment: 1)
     }
@@ -1364,7 +1358,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         button.font = NSFont.systemFont(ofSize: 12, weight: primary ? .semibold : .regular)
         button.toolTip = tooltip
         if primary, #available(macOS 10.14, *) {
-            button.bezelColor = NSColor.controlAccentColor.withAlphaComponent(0.18)
+            button.bezelColor = NSColor(calibratedRed: 0.08, green: 0.32, blue: 0.64, alpha: 1)
         }
         return button
     }
@@ -1487,48 +1481,152 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         return content
     }
 
+    let settingsClassTable = NSTableView()
+    var settingsClassRows: [[String:String]] = []
+    let classProgress = NSTextField(labelWithString: "")
+    lazy var removeClassButton = actionButton("移除当前班",action:#selector(removeTeachingClass))
+    lazy var addClassButton = actionButton("新增教学班",action:#selector(addTeachingClass),primary:true)
+    lazy var goQuestionsButton = actionButton("下一步  题型与目标 →", action:#selector(goQuestions),primary:true)
+    lazy var goEntryButton = actionButton("录入当前班 →", action:#selector(goClassEntry))
+
+    func refreshClassTable(_ groups:[TeachingClass]) {
+        guard settingsClassTable.dataSource != nil else { return }
+        var enrolled = 0
+        var complete = 0
+        settingsClassRows = groups.map { group in
+            let roster = group.rows.filter { !$0.studentId.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ||
+                                              !$0.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+            let ready = roster.filter(hasCompleteExam).count
+            let usual = roster.filter { row in
+                if let score = Double(row.usual.trimmingCharacters(in:.whitespacesAndNewlines)) {return (0...100).contains(score)}
+                return false
+            }.count
+            enrolled += roster.count
+            complete += ready
+            return ["id":group.id,"label":group.name.isEmpty ? "待填写班名" : group.name,
+                    "reserved":String(group.rows.count),"roster":String(roster.count),
+                    "usual":"\(usual) / \(roster.count)","exam":"\(ready) / \(roster.count)"]
+        }
+        classProgress.stringValue = "\(groups.count) 个教学班     名单共 \(enrolled) 人     期末录全 \(complete) 人"
+        removeClassButton.isEnabled = groups.count > 1
+        settingsClassTable.reloadData()
+        if let row = groups.firstIndex(where: {$0.id == activeClassID}) {
+            settingsClassTable.selectRowIndexes(IndexSet(integer:row),byExtendingSelection:false)
+            settingsClassTable.scrollRowToVisible(row)
+        }
+    }
+    @objc func selectSettingsClass() {
+        let row = settingsClassTable.clickedRow >= 0 ? settingsClassTable.clickedRow : settingsClassTable.selectedRow
+        guard settingsClassRows.indices.contains(row), let id = settingsClassRows[row]["id"] else {return}
+        guard id != activeClassID else { syncClassControls(); return }
+        guard prepareClassChange(), let group = classRosters.first(where: {$0.id == id}) else {return}
+        setClassView(group, merge:false)
+    }
+    @objc func goQuestions() {
+        guard prepareClassChange() else { return }
+        tabs.selectTabViewItem(at:1)
+    }
+    @objc func goClassEntry() {
+        guard window?.makeFirstResponder(nil) != false else { return }
+        if !typeEdits.isEmpty && !commitQuestionEdits(allowRemoval:true) {
+            tabs.selectTabViewItem(at:1)
+            return
+        }
+        guard prepareClassChange() else { return }
+        if combined, let group = classRosters.first(where: {$0.id == activeClassID}) {
+            setClassView(group,merge:false)
+        }
+        tabs.selectTabViewItem(at:2)
+    }
+    func setupCard(_ title:String, width:CGFloat) -> NSStackView {
+        let panel = NSStackView()
+        panel.orientation = .vertical
+        panel.alignment = .width
+        panel.spacing = 9
+        panel.edgeInsets = NSEdgeInsets(top:14,left:16,bottom:14,right:16)
+        panel.wantsLayer = true
+        panel.layer?.cornerRadius = 10
+        panel.layer?.backgroundColor = AppTheme.panelBackground.cgColor
+        panel.layer?.borderColor = AppTheme.subtleBorder.cgColor
+        panel.layer?.borderWidth = 1
+        panel.widthAnchor.constraint(equalToConstant:width).isActive = true
+        panel.addArrangedSubview(headingLabel(title,size:14))
+        return panel
+    }
+    func setupLine(_ title:String, _ field:NSTextField) -> NSStackView {
+        let caption = NSTextField(labelWithString:title)
+        caption.widthAnchor.constraint(equalToConstant:82).isActive = true
+        caption.font = .systemFont(ofSize:12,weight:.medium)
+        field.heightAnchor.constraint(equalToConstant:26).isActive = true
+        field.font = .systemFont(ofSize:13)
+        field.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        field.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        field.cell?.isScrollable = true
+        let row = NSStackView(views:[caption,field])
+        row.alignment = .centerY
+        row.spacing = 6
+        return row
+    }
     func basicSettingsView() -> NSView {
         let root = NSView()
-        let stack = pageStack(
-            in: root,
-            title: "基本设置",
-            subtitle: "在此填写课程信息、成绩权重和达成标准。成绩单、统计工作簿和 Word 报告会自动引用。"
-        )
-
-        let grid = NSStackView()
-        grid.orientation = .vertical
-        grid.spacing = 8
-        grid.alignment = .leading
-        grid.setContentHuggingPriority(.required, for: .vertical)
-        grid.setContentCompressionResistancePriority(.required, for: .vertical)
-        grid.addArrangedSubview(formRow("课程名称", courseField))
-        grid.addArrangedSubview(formRow("当前教学班", classField))
-        grid.addArrangedSubview(formRow("学期", termField))
+        let stack = pageStack(in:root,title:"基本设置",subtitle:"先填写课程和第一个班。多个教学班共用题型、课程目标和考核权重，名单、成绩及分析意见分班保存。")
+        stack.spacing = 10
+        let left = setupCard("课程与考核",width:464)
         for field in reportFields.values { field.delegate = self }
-        assessmentDateField.placeholderString = "例如 2026-06-25，按实际考评日期填写"
+        assessmentDateField.placeholderString = "例如 2026-06-25"
         reportTeacherField.placeholderString = "任课教师姓名"
         attainmentThresholdField.placeholderString = "0 至 1，例如 0.650"
         signatureDateField.placeholderString = "可选，按实际复核日期填写"
-        grid.addArrangedSubview(formRow("考评日期", assessmentDateField))
-        grid.addArrangedSubview(formRow("任课教师", reportTeacherField))
-        grid.addArrangedSubview(formRow("达成标准", attainmentThresholdField))
-        grid.addArrangedSubview(formRow("当前班人数", studentCountField))
-        grid.addArrangedSubview(formRow("平时分权重", usualWeightField))
-        grid.addArrangedSubview(formRow("期末权重", finalWeightField))
-        grid.addArrangedSubview(outputDirRow())
-
-        let hint = NSTextField(wrappingLabelWithString: "先填写第一个教学班和人数，其他班点上方“新增教学班”。同一科目共用试卷与目标，录入按班保存。选择“全部合并”可汇总各班学生后生成报告。")
-        hint.font = NSFont.systemFont(ofSize: 12)
-        hint.textColor = .secondaryLabelColor
-        stack.addArrangedSubview(sectionBox("课程与评价参数", grid))
-        stack.addArrangedSubview(hint)
-
-        stack.addArrangedSubview(sectionBox("课程流程文件", courseArchivePanel()))
-        stack.addArrangedSubview(alignedButtonRow([
-            actionButton("应用学生人数并生成成绩表", action: #selector(applyStudentCount), primary: true, tooltip: "按当前学生人数重建成绩录入行。"),
-            actionButton("打开课程文件夹", action: #selector(openCurrentCourseFolder), tooltip: "打开本课程完整 Excel 工作簿、配置和流程记录所在文件夹。"),
-            actionButton("打开最近课程", action: #selector(openRecentCourseConfig), tooltip: "从最近生成的课程流程记录中恢复界面数据。")
-        ]))
+        courseField.placeholderString = "填写课程名称"
+        termField.placeholderString = "填写学年和学期"
+        classField.placeholderString = "例如  数学一班"
+        for (caption,field) in [("课程名称",courseField),("学期",termField),("任课教师",reportTeacherField),
+                                ("考评日期",assessmentDateField),("平时权重",usualWeightField),
+                                ("期末权重",finalWeightField),("达成标准",attainmentThresholdField)] {
+            left.addArrangedSubview(setupLine(caption,field))
+        }
+        left.addArrangedSubview(helperText("两项权重之和为 1。达成标准用于判定各目标及课程总体是否达标。",width:432))
+        let folderLine = setupLine("输出目录",outputField)
+        folderLine.addArrangedSubview(actionButton("选择…",action:#selector(chooseOutputDirectory)))
+        left.addArrangedSubview(folderLine)
+        left.addArrangedSubview(helperText("此目录用于完整工作簿和课程文件。成绩单、统计 PDF 和达成度报告可另选保存位置。",width:432))
+        let right = setupCard("教学班设置",width:602)
+        right.addArrangedSubview(setupLine("当前班名称",classField))
+        let sizeLine = setupLine("预留人数",studentCountField)
+        sizeLine.addArrangedSubview(actionButton("应用人数",action:#selector(applyStudentCount)))
+        sizeLine.addArrangedSubview(addClassButton)
+        sizeLine.addArrangedSubview(removeClassButton)
+        right.addArrangedSubview(sizeLine)
+        right.addArrangedSubview(helperText("一个班直接填写即可。人数可填 0 后导入名单。点击下表切换班级，再修改班名或人数。",width:570))
+        configureTable(settingsClassTable,columns:[("label","教学班",188),("reserved","预留行",70),("roster","名单人数",78),("usual","平时已录",95),("exam","期末录全",97)])
+        settingsClassTable.rowHeight = 28
+        settingsClassTable.allowsColumnResizing = false
+        settingsClassTable.allowsColumnReordering = false
+        settingsClassTable.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        settingsClassTable.target = self
+        settingsClassTable.action = #selector(selectSettingsClass)
+        let list = scroll(settingsClassTable,height:146,width:570)
+        list.autohidesScrollers = true
+        list.hasHorizontalScroller = false
+        list.borderType = .lineBorder
+        right.addArrangedSubview(list)
+        classProgress.font = .systemFont(ofSize:12,weight:.medium)
+        right.addArrangedSubview(classProgress)
+        right.addArrangedSubview(helperText("设置一次试卷后，按班导入或粘贴名单。录分只改当前班。统计和导出时，在窗口上方选“当前班”或“全部合并”。",width:570))
+        let columns = NSStackView(views:[left,right])
+        columns.alignment = .top
+        columns.spacing = 14
+        columns.widthAnchor.constraint(equalToConstant:contentWidth).isActive = true
+        stack.addArrangedSubview(columns)
+        let nav = NSStackView(views:[
+            actionButton("打开课程文件夹",action:#selector(openCurrentCourseFolder)),
+            actionButton("打开最近课程",action:#selector(openRecentCourseConfig)),NSView(),goEntryButton,goQuestionsButton])
+        nav.widthAnchor.constraint(equalToConstant:contentWidth).isActive = true
+        nav.heightAnchor.constraint(equalToConstant:30).isActive = true
+        nav.alignment = .centerY
+        stack.addArrangedSubview(nav)
+        stack.addArrangedSubview(sectionBox("课程流程文件",courseArchivePanel()))
+        syncClassControls()
         return root
     }
 
@@ -1588,6 +1686,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             actionButton("应用题型设置", action: #selector(applyQuestionTypes), primary: true, tooltip: "更新成绩表及对应的题号，已录成绩跟随原题。"),
             actionButton("撤回未应用修改", action: #selector(discardTypeEdits), tooltip: "恢复到当前成绩表所用的题型、题数和分值。"),
             actionButton("查看题型备份", action: #selector(showTypeBackups), tooltip: "删除题型或减少题数前保存的科目副本。"),
+            actionButton("下一步  成绩录入 →",action:#selector(goClassEntry)),
             actionButton(typeHints.isHidden ? "显示填写提示" : "收起填写提示", action: #selector(toggleTypeHints(_:)))
         ], width: sectionBodyWidth))
         questionTypePanel.addArrangedSubview(typeHints)
@@ -1797,6 +1896,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        if tabViewItem === tabView.tabViewItems.first {syncClassControls()}
         if tabViewItem?.view === statisticsRoot {
             refreshStatisticsPreview()
         } else if statisticsPDF.document != nil {
@@ -2152,12 +2252,29 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         if tableView === knowledgeTable { return knowledgeItems.count }
         if tableView === targetTable { return targetItems.count }
         if tableView === studentTable { return students.count }
+        if tableView === settingsClassTable {return settingsClassRows.count}
         return 0
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tableColumn else { return nil }
         let id = tableColumn.identifier.rawValue
+        if tableView === settingsClassTable && settingsClassRows.indices.contains(row) {
+            let text = settingsClassRows[row][id] ?? ""
+            let label = NSTextField(labelWithString:text)
+            label.lineBreakMode = .byTruncatingTail
+            label.toolTip = text
+            label.font = .systemFont(ofSize:12,weight:id=="label" ? .medium : .regular)
+            label.alignment = id=="label" ? .left : .center
+            let cell = NSTableCellView()
+            label.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(label)
+            cell.textField = label
+            NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo:cell.leadingAnchor,constant:5),
+                label.trailingAnchor.constraint(equalTo:cell.trailingAnchor,constant:-5),
+                label.centerYAnchor.constraint(equalTo:cell.centerYAnchor)])
+            return cell
+        }
         if id == "actions" { return typeActionCell(tableView, row: row) }
         if tableView === questionTypeTable, id == "range", questionTypes.indices.contains(row) {
             let start = typeStart(row)
@@ -2298,6 +2415,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     func controlTextDidEndEditing(_ obj: Notification) {
         guard let field = obj.object as? NSTextField else { return }
+        if field === studentCountField {applyStudentCount();return}
         if field === classField {
             let name = classField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if classRosters.count > 1 && (name.isEmpty || classRosters.contains(where: { $0.id != activeClassID && $0.name == name })) {
@@ -2749,7 +2867,13 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     @objc func applyStudentCount() {
-        guard let count = Int(studentCountField.stringValue), count >= 0 else { showAlert("人数未调整","请填写非负整数。"); return }
+        let text = studentCountField.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let count = Int(text), (0...10000).contains(count) else {
+            studentCountField.stringValue = String(students.count)
+            showAlert("人数未调整","请填写 0 到 10000 之间的整数。"); return
+        }
+        studentCountField.stringValue = String(count)
+        if count == students.count {return}
         if count < students.count && students.dropFirst(count).contains(where: {
             !($0.studentId + $0.name + $0.usual + $0.gender + $0.scores.joined()).isEmpty
         }) {
@@ -3129,7 +3253,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
                 return "\(status)  \(id)  \(name)"
             }.joined(separator: "\n")
             let alert = NSAlert()
-            alert.messageText = "确认批量导入学生信息"
+            alert.messageText = teachingClassName.isEmpty ? "确认批量导入学生信息" : "导入“\(teachingClassName)”的学生信息"
             alert.informativeText = "匹配更新：\(summary["matched"] as? Int ?? 0) 人；新增：\(summary["new"] as? Int ?? 0) 人；跳过：\(summary["skipped"] as? Int ?? 0) 行。\n\n\(preview.isEmpty ? "没有可导入的有效学生。" : preview)\n\n确认后会保留已有学生的平时分和题目成绩；导入前会自动保留一份本课程快照。"
             alert.addButton(withTitle: "确认导入")
             alert.addButton(withTitle: "取消")
@@ -4088,7 +4212,8 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
         syncClassControls()
         let valid = validStudents()
         let paperTotal = paperTotalScore()
-        entryPosition.stringValue = "名单 \(valid.count) 人　·　期末共 \(questionScores.count) 题　·　满分 \(paperTotal.clean) 分"
+        let prefix = classRosters.count > 1 ? "\(teachingClassName)　·　" : ""
+        entryPosition.stringValue = "\(prefix)名单 \(valid.count) 人　·　期末共 \(questionScores.count) 题　·　满分 \(paperTotal.clean) 分"
         attainmentSummaryText.string = attainmentSummary(valid: reportStudents(), paperTotal: paperTotal)
         if tabs.selectedTabViewItem?.view === statisticsRoot { refreshStatisticsPreview() }
     }

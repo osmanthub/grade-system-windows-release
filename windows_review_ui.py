@@ -45,15 +45,108 @@ class ReviewFeatures:
         ttk.Label(self, textvariable=self.save_status, anchor='w').pack(fill='x',padx=16,pady=(0,3))
 
     def _basic_settings_tab(self,parent):
-        outer=super()._basic_settings_tab(parent)
-        # The scrollable document is the frame inside the canvas.
-        canvas=next(x for x in outer.winfo_children() if isinstance(x,tk.Canvas))
-        content=canvas.winfo_children()[0]
+        outer,content=self._scrollable_tab(parent)
+        self._heading(content,'基本设置','先设置课程和第一个教学班，再设置题型与目标。只有多个教学班时才需要新增；各班共用课程参数。')
+        common=self._section(content,'课程与评价参数（各教学班共用）')
+        common.columnconfigure(1,weight=1);common.columnconfigure(3,weight=1)
+        fields=[('课程名称',self.course_var),('学期',self.term_var),('平时分权重',self.usual_weight_var),('期末权重',self.final_weight_var),('输出目录',self.output_dir_var)]
+        for i,(label,var) in enumerate(fields):
+            ttk.Label(common,text=label).grid(row=i//2,column=i%2*2,sticky='w',padx=6,pady=4)
+            entry=ttk.Entry(common,textvariable=var)
+            entry.grid(row=i//2,column=i%2*2+1,sticky='ew',padx=6,pady=4)
+            self.basic_entries.append(entry);self._bind_basic_entry_navigation(entry)
+        ttk.Button(common,text='选择输出文件夹',command=self.choose_output_dir).grid(row=2,column=3,sticky='e',padx=6)
+        section=self._section(content,'教学班设置')
+        ttk.Label(section,text='选择一行切换录入班；录入行数只增加空白行。需要减少时，请到录入页核对后删除学生。',foreground='#666666',wraplength=940).pack(anchor='w',pady=(0,5))
+        tableframe=ttk.Frame(section);tableframe.pack(fill='x')
+        self.class_settings_table=ttk.Treeview(tableframe,columns=('name','rows','roster','exam','usual'),show='headings',height=3,selectmode='browse')
+        for key,title,width in [('name','教学班',260),('rows','录入行数',100),('roster','有效名单',100),('exam','期末录全',100),('usual','平时已录',100)]:
+            self.class_settings_table.heading(key,text=title);self.class_settings_table.column(key,width=width,minwidth=70,stretch=True)
+        scroll=ttk.Scrollbar(tableframe,orient='vertical',command=self.class_settings_table.yview)
+        self.class_settings_table.configure(yscrollcommand=scroll.set);scroll.pack(side='right',fill='y');self.class_settings_table.pack(fill='x',expand=True)
+        self.class_settings_table.bind('<<TreeviewSelect>>',self.settings_class_selected)
+        edit=ttk.Frame(section);edit.pack(fill='x',pady=7);edit.columnconfigure(1,weight=1)
+        self.settings_class_name=tk.StringVar(value=self.class_var.get());self.settings_class_rows=tk.StringVar(value=self.student_count_var.get())
+        ttk.Label(edit,text='当前班名称').grid(row=0,column=0,padx=(0,6))
+        self.settings_name_entry=ttk.Entry(edit,textvariable=self.settings_class_name,width=25);self.settings_name_entry.grid(row=0,column=1,sticky='ew',padx=(0,8))
+        ttk.Label(edit,text='预留录入行数').grid(row=0,column=2,padx=(0,6))
+        self.settings_rows_entry=ttk.Entry(edit,textvariable=self.settings_class_rows,width=7);self.settings_rows_entry.grid(row=0,column=3,padx=(0,8))
+        self.class_apply_button=ttk.Button(edit,text='保存班名与行数',command=self.apply_class_settings);self.class_apply_button.grid(row=0,column=4)
+        actions=ttk.Frame(section);actions.pack(fill='x')
+        self.class_add_button=ttk.Button(actions,text='新增教学班',command=self.add_class_from_settings);self.class_add_button.pack(side='left',padx=(0,8))
+        self.class_remove_button=ttk.Button(actions,text='移除当前班',command=self.remove_teaching_class);self.class_remove_button.pack(side='left',padx=(0,8))
+        self.basic_next_button=ttk.Button(actions,text='下一步 · 题型与目标',command=lambda:self.navigate_from_settings(1));self.basic_next_button.pack(side='right',padx=(8,0))
+        self.basic_entry_button=ttk.Button(actions,text='去录入当前班',command=lambda:self.navigate_from_settings(2));self.basic_entry_button.pack(side='right')
         form=self._section(content,'报告封面与达成标准')
+        form.columnconfigure(1,weight=1);form.columnconfigure(3,weight=1)
         for index,(key,label) in enumerate([('teacher','任课教师'),('assessment_date','考评日期'),('signature_date','复核日期'),('threshold','达成标准')]):
             ttk.Label(form,text=label).grid(row=index//2,column=index%2*2,padx=8,pady=5,sticky='w')
             ttk.Entry(form,textvariable=self.review_fields[key],width=28).grid(row=index//2,column=index%2*2+1,padx=8,pady=5,sticky='ew')
+        archive=self._section(content,'课程流程文件')
+        ttk.Label(archive,textvariable=self.course_archive_var,foreground='#666666',wraplength=940).pack(fill='x')
+        actions=ttk.Frame(archive);actions.pack(fill='x',pady=5)
+        ttk.Button(actions,text='打开课程文件夹',command=self.open_current_course_folder).pack(side='left',padx=(0,8))
+        ttk.Button(actions,text='打开最近课程',command=self.open_recent_course_config).pack(side='left')
         return outer
+
+    def settings_class_selected(self,event=None):
+        selected=self.class_settings_table.selection()
+        if selected and selected[0]!=self.active_class_id:self.switch_teaching_class(selected[0])
+
+    def refresh_class_settings(self):
+        if not hasattr(self,'class_settings_table') or self._loading_classes:return
+        table=self.class_settings_table
+        ids={r['id'] for r in self.class_rosters}
+        for old in table.get_children():
+            if old not in ids:table.delete(old)
+        for roster in self.class_rosters:
+            students=self.students if roster['id']==self.active_class_id else self._students_from_rows(roster['students'])
+            valid=[s for s in students if str(s.student_id).strip() and str(s.name).strip()]
+            def usual_valid(student):
+                try:return math.isfinite(float(student.usual)) and 0<=float(student.usual)<=100
+                except (TypeError,ValueError):return False
+            values=(self.class_var.get() if roster['id']==self.active_class_id else roster['class_name'],len(students),len(valid),sum(self.has_complete_exam(x) for x in valid),sum(usual_valid(x) for x in valid))
+            if table.exists(roster['id']):table.item(roster['id'],values=values)
+            else:table.insert('','end',iid=roster['id'],values=values)
+        if table.selection()!=(self.active_class_id,):table.selection_set(self.active_class_id)
+        table.see(self.active_class_id)
+        focus=self.focus_get()
+        changed=getattr(self,'_settings_owner',None)!=self.active_class_id
+        self._settings_owner=self.active_class_id
+        if changed or focus is not self.settings_name_entry:self.settings_class_name.set(self.class_var.get())
+        if changed or focus is not self.settings_rows_entry:self.settings_class_rows.set(str(len(self.students)))
+        self.class_remove_button.configure(state='normal' if len(self.class_rosters)>1 else 'disabled')
+
+    def apply_class_settings(self):
+        name=self.settings_class_name.get().strip()
+        try:
+            rows=int(self.settings_class_rows.get())
+            if rows<0 or rows>10000:raise ValueError()
+        except ValueError:
+            messagebox.showerror('行数未应用','请填写 0 到 10000 之间的整数。');return False
+        if not name or any(r['id']!=self.active_class_id and r['class_name'].strip()==name for r in self.class_rosters):
+            messagebox.showerror('班名未应用','教学班名称不能为空，也不能与已有教学班重名。');return False
+        self.commit_editors();self.class_var.set(name)
+        if rows<len(self.students):
+            messagebox.showinfo('保留已有学生','行数小于已有录入行数，已保留所有学生。需要减少时，请在成绩录入页选中并删除。')
+        self.student_count_var.set(str(max(rows,len(self.students))))
+        self.apply_student_count()
+        self._capture_class_state();self._sync_class_controls()
+        return self.save_autosaved_draft()
+
+    def apply_student_count(self):
+        self.commit_editors()
+        try:rows=max(0,min(10000,int(self.student_count_var.get())))
+        except ValueError:rows=len(self.students)
+        while len(self.students)<rows:self.students.append(StudentRow('','','','',['']*len(self.question_scores)))
+        self.student_count_var.set(str(len(self.students)))
+        self.reload_student_table();self.recalculate_and_reload();self.schedule_autosave()
+
+    def add_class_from_settings(self):
+        if self.apply_class_settings():self.add_teaching_class()
+
+    def navigate_from_settings(self,index):
+        if self.apply_class_settings():self.notebook.select(index)
 
     def _score_entry_tab(self,parent):
         frame=ttk.Frame(parent,padding=6)
@@ -259,6 +352,7 @@ class ReviewFeatures:
     def recalculate_and_reload(self):
         self.update_question_total_label()
         if self._loading_classes:return
+        self.refresh_class_settings()
         if hasattr(self,'notebook') and self.notebook.select():
             if self.notebook.index(self.notebook.select())==3:self.refresh_statistics()
         self.refresh_attainment()
@@ -666,8 +760,6 @@ class ReviewFeatures:
         ttk.Label(frame,text='当前教学班').pack(side='left',padx=(0,8))
         self.class_combo=ttk.Combobox(frame,state='readonly',width=28)
         self.class_combo.pack(side='left',padx=(0,8));self.class_combo.bind('<<ComboboxSelected>>',self.class_selected)
-        ttk.Button(frame,text='新增教学班',command=self.add_teaching_class).pack(side='left',padx=(0,14))
-        ttk.Button(frame,text='移除当前班',command=self.remove_teaching_class).pack(side='left',padx=(0,5))
         ttk.Label(frame,text='统计与报告范围').pack(side='left',padx=(8,6))
         ttk.Radiobutton(frame,text='当前班',value='current',variable=self.report_scope,command=self.report_scope_changed).pack(side='left')
         self.merge_radio=ttk.Radiobutton(frame,text='全部合并',value='all',variable=self.report_scope,command=self.report_scope_changed)
@@ -676,6 +768,7 @@ class ReviewFeatures:
         self._sync_class_controls()
 
     def _sync_class_controls(self):
+        self.refresh_class_settings()
         if not hasattr(self,'class_combo'):return
         names=[r['class_name'] or '未命名教学班' for r in self.class_rosters]
         self.class_combo['values']=names

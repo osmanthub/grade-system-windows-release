@@ -232,4 +232,79 @@ class WindowsReviewTest(unittest.TestCase):
         saved=json.loads(c.autosave_draft_path(original_id).read_text())
         self.assertEqual(saved['class_rosters'],before['class_rosters'])
 
+    def test_basic_settings_safe_rows_and_navigation(self):
+        c=self.app;c.apply_config_dict(self.config());c.notebook.select(0);c.update()
+        original=copy.deepcopy(c.students)
+        c.settings_class_name.set('基本设置第一班');c.settings_class_rows.set('1')
+        with patch('windows_review_ui.messagebox.showinfo'):
+            c.class_apply_button.invoke()
+        self.assertEqual(c.students,original)
+        self.assertEqual(c.class_var.get(),'基本设置第一班')
+        c.settings_class_rows.set('4');c.class_apply_button.invoke()
+        self.assertEqual(len(c.students),4);self.assertEqual(c.students[:2],original)
+        self.assertEqual(c.students[2].scores,['','',''])
+        c.basic_next_button.invoke();self.assertEqual(c.notebook.index(c.notebook.select()),1)
+        c.notebook.select(0);c.basic_entry_button.invoke();self.assertEqual(c.notebook.index(c.notebook.select()),2)
+        for width,height in [(1320,860),(1160,720)]:
+            c.geometry(f'{width}x{height}');c.notebook.select(0);c.update()
+            for control in [c.class_apply_button,c.class_add_button,c.basic_next_button,c.basic_entry_button]:
+                self.assertLessEqual(control.winfo_rootx()+control.winfo_width(),c.winfo_rootx()+c.winfo_width())
+                self.assertLessEqual(control.winfo_rooty()+control.winfo_height(),c.winfo_rooty()+c.winfo_height())
+        c.geometry('1320x860')
+
+    def test_basic_settings_three_class_full_workflow(self):
+        from statistics_pdf import preview_statistics
+        from zipfile import ZipFile
+        c=self.app;config=self.config();config.update(students=[],student_count=0)
+        c.apply_config_dict(config);c.notebook.select(0);c.update()
+        ids=[]
+        for index in range(3):
+            name=f'流程第{index+1}班'
+            if index:
+                with patch('windows_review_ui.simpledialog.askstring',return_value=name):c.class_add_button.invoke()
+                self.assertEqual(c.students,[])
+            else:
+                c.settings_class_name.set(name);c.settings_class_rows.set('0');c.class_apply_button.invoke()
+            ids.append(c.active_class_id)
+            c.settings_class_rows.set('1');c.class_apply_button.invoke()
+            c.basic_entry_button.invoke();c.update()
+            with patch('windows_review_ui.messagebox.askokcancel',return_value=True),patch('windows_review_ui.messagebox.showerror') as error:
+                c.review_student_import(f'学号\t姓名\t性别\nFLOW{index}\t模拟流程学生{index}\t女')
+                error.assert_not_called()
+            row=next(i for i,x in enumerate(c.students) if x.student_id==f'FLOW{index}')
+            for column,value in [('usual',str(80+index)),('q:Q1','1'),('q:Q2','2'),('q:Q3',str(3+index))]:
+                c.on_table_edit(c.student_table,str(row),column,value)
+            c.notebook.select(0);c.update()
+            values=c.class_settings_table.item(ids[-1],'values')
+            self.assertEqual(tuple(map(int,values[2:])),(1,1,1))
+            result=preview_statistics(c._output_config());self.assertTrue(result['exportable']);self.assertEqual(result['complete'],1)
+        third=copy.deepcopy(c._build_config(True)['class_rosters'][2])
+        c.class_settings_table.selection_set(ids[0]);c.settings_class_selected();c.update()
+        self.assertEqual(c.students[0].student_id,'FLOW0')
+        c.report_scope.set('all');c.report_scope_changed()
+        all_config=c._output_config();self.assertEqual(all_config['class_names'],['流程第1班','流程第2班','流程第3班'])
+        self.assertEqual(preview_statistics(all_config)['complete'],3)
+        for scope in ['all','current']:
+            c.report_scope.set(scope);c.report_scope_changed()
+            for kind,ext in [('score_sheet','xlsx'),('docx','docx')]:
+                path=Path(self.scratch.name)/f'workflow-{scope}.{ext}'
+                with patch('windows_review_ui.filedialog.asksaveasfilename',return_value=str(path)),patch('windows_review_ui.messagebox.showinfo'),patch('windows_review_ui.messagebox.showerror') as error:
+                    c.generate_products(kind);error.assert_not_called()
+                self.assertTrue(path.is_file())
+                with ZipFile(path) as z:xml=''.join(z.read(n).decode('utf-8') for n in z.namelist() if n.endswith('.xml'))
+                self.assertIn('FLOW0',xml)
+                self.assertEqual('FLOW2' in xml,scope=='all')
+            with patch('windows_review_ui.messagebox.showinfo') as info,patch('windows_review_ui.messagebox.showerror') as error:
+                c.generate_products('xlsx');error.assert_not_called()
+            workbook=Path(info.call_args[0][1]);self.assertTrue(workbook.is_file())
+            with ZipFile(workbook) as z:xml=''.join(z.read(n).decode('utf-8') for n in z.namelist() if n.endswith('.xml'))
+            self.assertIn('FLOW0',xml);self.assertEqual('FLOW2' in xml,scope=='all')
+        self.assertEqual(c._build_config(True)['class_rosters'][2],third)
+        c.save_autosaved_draft();saved=json.loads(c.autosave_draft_path().read_text())
+        c.apply_config_dict(self.config());self.assertEqual(len(c.class_rosters),1)
+        self.assertEqual(preview_statistics(c._output_config())['complete'],2)
+        c.apply_config_dict(saved);self.assertEqual(len(c.class_rosters),3)
+        c.switch_teaching_class(ids[2]);self.assertEqual(c.students[0].student_id,'FLOW2')
+        self.assertEqual(c.students[0].scores,['1','2','5'])
+
 if __name__=='__main__':unittest.main()
