@@ -201,6 +201,10 @@ struct StudentRow {
     var usual: String
     var scores: [String]
     var enrollment: String = "正常"
+    var hasEnteredData: Bool {
+        enrollment == "重修" || !studentId.isEmpty || !name.isEmpty || !gender.isEmpty ||
+            !usual.isEmpty || scores.contains { !$0.isEmpty }
+    }
 }
 
 struct GradeChartBar {
@@ -809,6 +813,11 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             let key = questionTypeTable.tableColumns[location.column].identifier.rawValue
             stageTypeValue(currentText(in: field), row: location.row, key: key)
             scheduleAutosave()
+        } else if field === classField {
+            if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() { return }
+            guard isValidClassName(teachingClassName) else { return }
+            syncClassControls()
+            scheduleAutosave()
         } else if reportFields.values.contains(where: { $0 === field }) {
             scheduleAutosave()
         }
@@ -854,9 +863,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             defer: false
         )
         #if REVIEW_BUILD
-        window.title = "学生一体化成绩系统 · 同事审核版 v2.3.1"
+        window.title = "学生一体化成绩系统 · 同事审核版 v2.3.2"
         #else
-        window.title = "学生一体化成绩系统 · v2.3.1"
+        window.title = "学生一体化成绩系统 · v2.3.2"
         #endif
         window.minSize = NSSize(width: 1200, height: 780)
         window.backgroundColor = AppTheme.pageBackground
@@ -912,6 +921,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         var name: String
         var rows: [StudentRow]
         var notes: [String: String] = [:]
+        var hasData: Bool {
+            rows.contains(where: { $0.hasEnteredData }) || notes.values.contains { !$0.isEmpty }
+        }
     }
     var classRosters: [TeachingClass] = []
     var activeClassID = UUID().uuidString
@@ -920,12 +932,15 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     let classPopup = NSPopUpButton()
     let scopeControl = NSSegmentedControl(labels: ["当前班", "全部合并"], trackingMode: .selectOne, target: nil, action: nil)
     var teachingClassName: String { currentText(in: classField).trimmingCharacters(in: .whitespacesAndNewlines) }
+    func isValidClassName(_ name: String) -> Bool {
+        classRosters.count <= 1 || (!name.isEmpty && !classRosters.contains { $0.id != activeClassID && $0.name == name })
+    }
     var visibleNotes: [String: String] { reportEditors.mapValues { $0.string } }
     var liveClasses: [TeachingClass] {
         var copy = classRosters
         if let index = copy.firstIndex(where: { $0.id == activeClassID }) {
             copy[index].rows = students
-            copy[index].name = teachingClassName
+            if isValidClassName(teachingClassName) { copy[index].name = teachingClassName }
             if !combined { copy[index].notes = visibleNotes }
         } else {
             copy.append(TeachingClass(id: activeClassID, name: teachingClassName, rows: students, notes: visibleNotes))
@@ -1027,28 +1042,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
     @objc func addTeachingClass() {
         guard prepareClassChange() else { return }
-        if teachingClassName.isEmpty {
-            showAlert("请先填写当前教学班名称", "在基本设置中给已有的班级命名，再新增教学班。")
-            return
+        if teachingClassName.isEmpty && classRosters.count == 1 { classField.stringValue = "教学班 1" }
+        var number = classRosters.count + 1
+        while classRosters.contains(where: { $0.name == "教学班 \(number)" }) { number += 1 }
+        do {
+            try createTeachingClass("教学班 \(number)", size: 0)
+            window?.makeFirstResponder(classField)
+            classField.selectText(nil)
         }
-        let alert = NSAlert()
-        alert.messageText = "为当前课程新增教学班"
-        alert.informativeText = "新班共用试卷、课程目标和考核权重。名单、成绩和教师分析意见分班保存。"
-        let name = NSTextField(string: "")
-        name.placeholderString = "请输入新教学班名称"
-        let count = NSTextField(string: "")
-        count.placeholderString = "预留人数，可留空后导入名单"
-        let box = NSStackView(views: [name,count])
-        box.orientation = .vertical
-        box.alignment = .width
-        box.frame = NSRect(x: 0, y: 0, width: 320, height: 64)
-        alert.accessoryView = box
-        alert.window.initialFirstResponder = name
-        alert.addButton(withTitle: "新增教学班")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let value = count.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        do { try createTeachingClass(name.stringValue, size: value.isEmpty ? 0 : (Int(value) ?? -1)) }
         catch { showAlert("教学班未新增",error.localizedDescription) }
     }
     func createTeachingClass(_ raw: String, size: Int) throws {
@@ -1060,27 +1061,62 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         guard (0...10000).contains(size) else { throw generationError("请填写有效人数，或留空后导入名单。") }
         let blank = StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count))
         let next = TeachingClass(id: UUID().uuidString, name: name, rows: Array(repeating: blank, count: size))
+        let prior = classRosters.first { $0.id == activeClassID }
+        let wasCombined = combined
         classRosters.append(next)
-        combinedNotes = [:]
         setClassView(next, merge: false)
+        if !lastDraftSaveSucceeded {
+            classRosters.removeLast()
+            if let prior { setClassView(prior, merge: wasCombined) }
+            throw generationError("无法保存新班，请检查草稿目录或磁盘空间。")
+        }
+    }
+    func deletionLock(_ groups: [TeachingClass]) -> String? {
+        guard let group = groups.first(where: { $0.id == activeClassID }) else { return "请先选择教学班。" }
+        if group.hasData { return "所选班已有学生信息、成绩或分析意见，已保护，不能删除。" }
+        return groups.count <= 1 ? "每门课程至少保留一个教学班。" : nil
+    }
+    var classBackupDirectory: URL {
+        subjectDraftDirectory().appendingPathComponent("班级和科目删除前备份", isDirectory: true)
+    }
+    func backupBeforeRemoval(_ label: String) throws {
+        try FileManager.default.createDirectory(at: classBackupDirectory, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let path = classBackupDirectory.appendingPathComponent("\(label)_\(stamp)_\(UUID().uuidString).json")
+        try FileManager.default.copyItem(at: autosaveDraftURL(), to: path)
+    }
+    @objc func showClassBackups() {
+        guard FileManager.default.fileExists(atPath: classBackupDirectory.path) else {
+            showAlert("暂无删除备份", "删除空班或科目前，会在这里保存整门课的草稿。")
+            return
+        }
+        NSWorkspace.shared.open(classBackupDirectory)
     }
     @objc func removeTeachingClass() {
-        syncClassControls()
-        guard classRosters.count > 1, prepareClassChange() else { return }
+        guard prepareClassChange() else { return }
+        guard deletionLock(classRosters) == nil,
+              let index = classRosters.firstIndex(where: { $0.id == activeClassID }) else { syncClassControls(); return }
+        let candidate = classRosters[index]
         let alert = NSAlert()
-        alert.messageText = "移除当前教学班“\(teachingClassName)”？"
-        alert.informativeText = "本班有 \(validStudents().count) 名学生。先备份整门课，再移除本班及其分数。其他班的成绩保留，合并意见需重新核对。"
+        alert.alertStyle = .warning
+        alert.messageText = "删除空班“\(candidate.name)”？"
+        alert.informativeText = "本班有 \(candidate.rows.count) 行预留空位，尚未录入数据。系统将先备份整门课，再删除这个班。其他教学班保持不变。"
         alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "备份并移除")
+        alert.addButton(withTitle: "备份并删除")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
+        guard candidate.id == activeClassID, teachingClassName == candidate.name,
+              prepareClassChange(), deletionLock(classRosters) == nil,
+              classRosters.indices.contains(index), classRosters[index].id == candidate.id else { syncClassControls(); return }
         do {
-            try FileManager.default.createDirectory(at: typeBackupDirectory, withIntermediateDirectories: true)
-            let path = typeBackupDirectory.appendingPathComponent("教学班变更前_\(UUID().uuidString).json")
-            try FileManager.default.copyItem(at: autosaveDraftURL(),to:path)
-            classRosters.removeAll { $0.id == activeClassID }
-            combinedNotes = [:]
-            if let first = classRosters.first { setClassView(first, merge: false) }
-        } catch { showAlert("未移除教学班",error.localizedDescription) }
+            try backupBeforeRemoval("教学班变更前")
+            classRosters.remove(at: index)
+            setClassView(classRosters[min(index, classRosters.count - 1)], merge: false)
+            if !lastDraftSaveSucceeded {
+                classRosters.insert(candidate, at: index)
+                setClassView(candidate, merge: false)
+                throw generationError("保存变更失败，已保留原班级。")
+            }
+        } catch { showAlert("未删除教学班",error.localizedDescription) }
     }
     func groupRows(_ rows: [StudentRow], label: String? = nil) -> [[String: Any]] {
         rows.map { s in
@@ -1093,6 +1129,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     func draftConfig() -> [String: Any] {
         var config = buildConfig(includeBlankStudents: true)
         let all = liveClasses
+        if let current = all.first(where: { $0.id == activeClassID }) { config["class_name"] = current.name }
+        if combinedNotes.values.contains(where: { !$0.isEmpty }) { config["combined_notes"] = combinedNotes }
         guard all.count > 1 else { return config }
         config["class_rosters"] = all.map { group -> [String: Any] in
             ["id":group.id,"class_name":group.name,"students":groupRows(group.rows),"report_notes":group.notes]
@@ -1139,7 +1177,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         enrollmentScope = ["regular","all","retake"].contains(savedScope) ? savedScope : "regular"
         classRosters = []
         activeClassID = UUID().uuidString
-        combinedNotes = [:]
+        combinedNotes = config["combined_notes"] as? [String:String] ?? [:]
         if let saved = config["class_rosters"] as? [[String: Any]], !saved.isEmpty {
             classRosters = saved.map { t in
                 TeachingClass(id:t["id"] as? String ?? UUID().uuidString, name:t["class_name"] as? String ?? "",
@@ -1150,7 +1188,6 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             students = group.rows
             classField.stringValue = group.name
             studentCountField.stringValue = String(students.count)
-            combinedNotes = config["combined_notes"] as? [String:String] ?? [:]
             combined = classRosters.count > 1 && config["report_scope"] as? String == "all"
             let notes = combined ? combinedNotes : group.notes
             for (key,editor) in reportEditors { editor.string = notes[key] ?? "" }
@@ -1603,14 +1640,18 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     let settingsClassTable = NSTableView()
     var settingsClassRows: [[String:String]] = []
+    var refreshingClassTable = false
     let classProgress = NSTextField(labelWithString: "")
-    lazy var removeClassButton = actionButton("移除当前班",action:#selector(removeTeachingClass))
+    lazy var classProtection = helperText("", width:570)
+    lazy var removeClassButton = actionButton("删除所选班",action:#selector(removeTeachingClass))
     lazy var addClassButton = actionButton("新增教学班",action:#selector(addTeachingClass),primary:true)
     lazy var goQuestionsButton = actionButton("下一步  题型与目标 →", action:#selector(goQuestions),primary:true)
     lazy var goEntryButton = actionButton("录入当前班 →", action:#selector(goClassEntry))
 
     func refreshClassTable(_ groups:[TeachingClass]) {
         guard settingsClassTable.dataSource != nil else { return }
+        refreshingClassTable = true
+        defer { refreshingClassTable = false }
         var enrolled = 0
         var complete = 0
         settingsClassRows = groups.map { group in
@@ -1627,16 +1668,23 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
                     "reserved":String(group.rows.count),"roster":String(roster.count),
                     "usual":"\(usual) / \(roster.count)","exam":"\(ready) / \(roster.count)"]
         }
-        classProgress.stringValue = "\(groups.count) 个教学班     名单共 \(enrolled) 人     期末录全 \(complete) 人"
-        removeClassButton.isEnabled = groups.count > 1
+        classProgress.stringValue = "共 \(groups.count) 个教学班    名单 \(enrolled) 人    期末录全 \(complete) 人"
+        let reason = deletionLock(groups)
+        classProtection.stringValue = reason ?? "所选班为空班。删除前需确认班名，系统会先备份整门课。"
+        removeClassButton.isEnabled = reason == nil
+        removeClassButton.toolTip = classProtection.stringValue
         settingsClassTable.reloadData()
         if let row = groups.firstIndex(where: {$0.id == activeClassID}) {
             settingsClassTable.selectRowIndexes(IndexSet(integer:row),byExtendingSelection:false)
             settingsClassTable.scrollRowToVisible(row)
         }
     }
-    @objc func selectSettingsClass() {
-        let row = settingsClassTable.clickedRow >= 0 ? settingsClassTable.clickedRow : settingsClassTable.selectedRow
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard notification.object as? NSTableView === settingsClassTable, !refreshingClassTable else { return }
+        selectSettingsClass()
+    }
+    func selectSettingsClass() {
+        let row = settingsClassTable.selectedRow
         guard settingsClassRows.indices.contains(row), let id = settingsClassRows[row]["id"] else {return}
         guard id != activeClassID || mergedEntry else { syncClassControls(); return }
         guard prepareClassChange(), let group = classRosters.first(where: {$0.id == id}) else {return}
@@ -1709,28 +1757,29 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         left.addArrangedSubview(folderLine)
         left.addArrangedSubview(helperText("此目录用于完整工作簿和课程文件。成绩单、统计 PDF 和达成度报告可另选保存位置。",width:432))
         let right = setupCard("教学班设置",width:602)
-        right.addArrangedSubview(setupLine("当前班名称",classField))
-        let sizeLine = setupLine("预留人数",studentCountField)
-        sizeLine.addArrangedSubview(actionButton("应用人数",action:#selector(applyStudentCount)))
-        sizeLine.addArrangedSubview(addClassButton)
-        sizeLine.addArrangedSubview(removeClassButton)
-        right.addArrangedSubview(sizeLine)
-        right.addArrangedSubview(helperText("一个班直接填写即可。人数可填 0 后导入名单。点击下表切换班级，再修改班名或人数。",width:570))
+        classProgress.font = .systemFont(ofSize:12,weight:.semibold)
+        let controls = NSStackView(views:[classProgress,NSView(),addClassButton,removeClassButton])
+        controls.alignment = .centerY
+        right.addArrangedSubview(controls)
+        right.addArrangedSubview(helperText("每点一次“新增教学班”就增加一行，可直接输入新班名。修改已有班级时，先选中对应行。",width:570))
         configureTable(settingsClassTable,columns:[("label","教学班",188),("reserved","预留行",70),("roster","名单人数",78),("usual","平时已录",95),("exam","期末录全",97)])
         settingsClassTable.rowHeight = 28
         settingsClassTable.allowsColumnResizing = false
         settingsClassTable.allowsColumnReordering = false
         settingsClassTable.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        settingsClassTable.target = self
-        settingsClassTable.action = #selector(selectSettingsClass)
+        settingsClassTable.allowsEmptySelection = false
+        settingsClassTable.allowsMultipleSelection = false
         let list = scroll(settingsClassTable,height:146,width:570)
         list.autohidesScrollers = true
         list.hasHorizontalScroller = false
         list.borderType = .lineBorder
         right.addArrangedSubview(list)
-        classProgress.font = .systemFont(ofSize:12,weight:.medium)
-        right.addArrangedSubview(classProgress)
-        right.addArrangedSubview(helperText("在“成绩录入”选分班或合班。合班导入请带班级、学号和姓名。统计与导出另选范围，达成度不含重修。",width:570))
+        right.addArrangedSubview(classProtection)
+        right.addArrangedSubview(setupLine("所选班名称",classField))
+        let sizeLine = setupLine("预留人数",studentCountField)
+        sizeLine.addArrangedSubview(actionButton("应用人数",action:#selector(applyStudentCount)))
+        right.addArrangedSubview(sizeLine)
+        right.addArrangedSubview(helperText("预留人数可填 0，稍后再导入名单。成绩可分班或合班录入，合班导入请带班级、学号和姓名。",width:570))
         let columns = NSStackView(views:[left,right])
         columns.alignment = .top
         columns.spacing = 14
@@ -1738,7 +1787,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         stack.addArrangedSubview(columns)
         let nav = NSStackView(views:[
             actionButton("打开课程文件夹",action:#selector(openCurrentCourseFolder)),
-            actionButton("打开最近课程",action:#selector(openRecentCourseConfig)),NSView(),goEntryButton,goQuestionsButton])
+            actionButton("打开最近课程",action:#selector(openRecentCourseConfig)),
+            actionButton("查看删除前备份",action:#selector(showClassBackups)),NSView(),goEntryButton,goQuestionsButton])
         nav.widthAnchor.constraint(equalToConstant:contentWidth).isActive = true
         nav.heightAnchor.constraint(equalToConstant:30).isActive = true
         nav.alignment = .centerY
@@ -2567,9 +2617,12 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         if field === studentCountField {applyStudentCount();return}
         if field === classField {
             let name = classField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if classRosters.count > 1 && (name.isEmpty || classRosters.contains(where: { $0.id != activeClassID && $0.name == name })) {
+            if !isValidClassName(name) {
                 classField.stringValue = classRosters.first(where:{ $0.id == activeClassID })?.name ?? ""
                 showAlert("班级名称未更改", "每个教学班都需使用不同的名称。")
+            } else {
+                classField.stringValue = name
+                if let index = classRosters.firstIndex(where: { $0.id == activeClassID }) { classRosters[index].name = name }
             }
             syncClassControls()
         }
@@ -3007,9 +3060,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         }
         studentCountField.stringValue = String(count)
         if count == students.count {return}
-        if count < students.count && students.dropFirst(count).contains(where: {
-            !($0.studentId + $0.name + $0.usual + $0.gender + $0.scores.joined()).isEmpty
-        }) {
+        if count < students.count && students.dropFirst(count).contains(where: { $0.hasEnteredData }) {
             studentCountField.stringValue = String(students.count)
             showAlert("已保留有成绩的学生行","减少人数会截掉已有记录。请先核对当前班级，按行处理要移除的学生。")
             return
@@ -4043,19 +4094,19 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     @objc func deleteCurrentSubject() {
+        guard prepareClassChange() else { return }
+        let subject = currentSubjectID
         let alert = NSAlert()
+        alert.alertStyle = .warning
         alert.messageText = classRosters.count > 1 ? "删除当前科目和全部 \(classRosters.count) 个教学班？" : "删除当前科目？"
-        alert.informativeText = "将删除本课程及其全部教学班的本地草稿：\(subjectDisplayName())。\n\n已导出的 Excel、Word、PDF 和课程文件夹不会删除。"
+        alert.informativeText = "将先备份“\(subjectDisplayName())”，再删除这门课全部教学班的本地草稿。若只想删除一个空班，请取消并使用“删除所选班”。\n\n已导出的文件会保留。"
         alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "删除")
-        guard alert.runModal() == .alertSecondButtonReturn else { return }
-        autosaveWorkItem?.cancel()
-        autosaveWorkItem = nil
+        alert.addButton(withTitle: "备份并删除整门课")
+        guard alert.runModal() == .alertSecondButtonReturn, currentSubjectID == subject, prepareClassChange() else { return }
         let draftURL = autosaveDraftURL()
         do {
-            if FileManager.default.fileExists(atPath: draftURL.path) {
-                try FileManager.default.removeItem(at: draftURL)
-            }
+            try backupBeforeRemoval("删除科目前")
+            try FileManager.default.removeItem(at: draftURL)
             subjectDrafts.removeAll { $0.id == currentSubjectID }
             saveSubjectIndex()
             currentSubjectID = "subject-\(UUID().uuidString)"

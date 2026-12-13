@@ -62,6 +62,15 @@ class ReviewFeatures:
             self.basic_entries.append(entry);self._bind_basic_entry_navigation(entry)
         ttk.Button(common,text='选择输出文件夹',command=self.choose_output_dir).grid(row=2,column=3,sticky='e',padx=6)
         section=self._section(content,'教学班设置')
+        class_bar=ttk.Frame(outer,padding=(16,8,16,3))
+        class_bar.pack(side='top',fill='x',before=outer.winfo_children()[0])
+        class_actions=ttk.Frame(class_bar);class_actions.pack(fill='x',pady=(0,5))
+        self.class_add_button=ttk.Button(class_actions,text='新增教学班',command=self.add_class_from_settings);self.class_add_button.pack(side='left',padx=(0,8))
+        self.class_remove_button=ttk.Button(class_actions,text='删除所选班',command=self.remove_teaching_class);self.class_remove_button.pack(side='left',padx=(0,12))
+        self.class_count_text=tk.StringVar(value='共 1 个教学班')
+        ttk.Label(class_actions,textvariable=self.class_count_text,font=('Microsoft YaHei UI',10,'bold')).pack(side='left')
+        self.class_delete_status=tk.StringVar()
+        ttk.Label(class_bar,textvariable=self.class_delete_status,foreground='#765018',wraplength=940).pack(anchor='w',pady=(0,2))
         ttk.Label(section,text='选择一行切换录入班；录入行数只增加空白行。需要减少时，请到录入页核对后删除学生。',foreground='#666666',wraplength=940).pack(anchor='w',pady=(0,5))
         tableframe=ttk.Frame(section);tableframe.pack(fill='x')
         self.class_settings_table=ttk.Treeview(tableframe,columns=('name','rows','roster','exam','usual'),show='headings',height=3,selectmode='browse')
@@ -71,15 +80,17 @@ class ReviewFeatures:
         self.class_settings_table.configure(yscrollcommand=scroll.set);scroll.pack(side='right',fill='y');self.class_settings_table.pack(fill='x',expand=True)
         self.class_settings_table.bind('<<TreeviewSelect>>',self.settings_class_selected)
         edit=ttk.Frame(section);edit.pack(fill='x',pady=7);edit.columnconfigure(1,weight=1)
+        self._updating_class_name=False;self._class_name_dirty=False
         self.settings_class_name=tk.StringVar(value=self.class_var.get());self.settings_class_rows=tk.StringVar(value=self.student_count_var.get())
+        self.class_name_status=tk.StringVar()
         ttk.Label(edit,text='当前班名称').grid(row=0,column=0,padx=(0,6))
         self.settings_name_entry=ttk.Entry(edit,textvariable=self.settings_class_name,width=25);self.settings_name_entry.grid(row=0,column=1,sticky='ew',padx=(0,8))
         ttk.Label(edit,text='预留录入行数').grid(row=0,column=2,padx=(0,6))
         self.settings_rows_entry=ttk.Entry(edit,textvariable=self.settings_class_rows,width=7);self.settings_rows_entry.grid(row=0,column=3,padx=(0,8))
         self.class_apply_button=ttk.Button(edit,text='保存班名与行数',command=self.apply_class_settings);self.class_apply_button.grid(row=0,column=4)
+        ttk.Label(edit,textvariable=self.class_name_status,foreground='#9b3d22').grid(row=1,column=0,columnspan=5,sticky='w')
+        self.settings_class_name.trace_add('write',self.class_name_edited)
         actions=ttk.Frame(section);actions.pack(fill='x')
-        self.class_add_button=ttk.Button(actions,text='新增教学班',command=self.add_class_from_settings);self.class_add_button.pack(side='left',padx=(0,8))
-        self.class_remove_button=ttk.Button(actions,text='移除当前班',command=self.remove_teaching_class);self.class_remove_button.pack(side='left',padx=(0,8))
         self.basic_next_button=ttk.Button(actions,text='下一步 · 题型与目标',command=lambda:self.navigate_from_settings(1));self.basic_next_button.pack(side='right',padx=(8,0))
         self.basic_entry_button=ttk.Button(actions,text='去录入当前班',command=lambda:self.navigate_from_settings(2));self.basic_entry_button.pack(side='right')
         form=self._section(content,'报告封面与达成标准')
@@ -118,9 +129,30 @@ class ReviewFeatures:
         focus=self.focus_get()
         changed=getattr(self,'_settings_owner',None)!=self.active_class_id
         self._settings_owner=self.active_class_id
-        if changed or focus is not self.settings_name_entry:self.settings_class_name.set(self.class_var.get())
+        if changed or (not self._class_name_dirty and focus is not self.settings_name_entry):
+            self._updating_class_name=True
+            try:self.settings_class_name.set(self.class_var.get())
+            finally:self._updating_class_name=False
+            if changed:self._class_name_dirty=False;self.class_name_status.set('')
         if changed or focus is not self.settings_rows_entry:self.settings_class_rows.set(str(len(self.students)))
-        self.class_remove_button.configure(state='normal' if len(self.class_rosters)>1 else 'disabled')
+        reason=self.class_deletion_reason()
+        self.class_count_text.set(f'共 {len(self.class_rosters)} 个教学班')
+        self.class_delete_status.set('不能删除：'+reason if reason else '当前为空班，可删除；预留的空白录入行不算数据。')
+        self.class_remove_button.configure(state='disabled' if reason else 'normal')
+
+    def class_name_edited(self,*_):
+        if self._updating_class_name or self._loading_classes:return
+        if getattr(self,'_settings_owner',None)!=self.active_class_id:return
+        name=self.settings_class_name.get().strip()
+        if not name:
+            self._class_name_dirty=True;self.class_name_status.set('班名不能为空，暂保留原班名。');return
+        if any(r['id']!=self.active_class_id and r['class_name'].strip()==name for r in self.class_rosters):
+            self._class_name_dirty=True;self.class_name_status.set('该班名已存在，暂保留原班名。');return
+        self._class_name_dirty=False;self.class_name_status.set('')
+        if name==self.class_var.get():return
+        self.class_var.set(name);self._active_class()['class_name']=name
+        pending_rows=self.settings_class_rows.get()
+        self._sync_class_controls();self.settings_class_rows.set(pending_rows);self.schedule_autosave()
 
     def apply_class_settings(self):
         self.leave_combined_entry()
@@ -150,7 +182,33 @@ class ReviewFeatures:
         self.reload_student_table();self.recalculate_and_reload();self.schedule_autosave()
 
     def add_class_from_settings(self):
+        if not self.settings_class_name.get().strip():self.settings_class_name.set(self.next_class_name())
         if self.apply_class_settings():self.add_teaching_class()
+
+    def next_class_name(self,start=1):
+        used={r['class_name'].strip() for r in self.class_rosters}
+        number=start
+        while f'教学班 {number}' in used:number+=1
+        return f'教学班 {number}'
+
+    @staticmethod
+    def class_contains_record(students,notes):
+        def filled(value):return value is not None and bool(str(value).strip())
+        for row in students:
+            if any(filled(row.get(key)) for key in ('student_id','name','gender','usual')):return True
+            if any(filled(value) for value in row.get('scores',[])):return True
+            if str(row.get('enrollment') or '').strip() not in ('','正常'):return True
+        return any(filled(value) for value in notes.values())
+
+    def class_deletion_reason(self):
+        if len(self.class_rosters)<2:return '最后一个教学班必须保留。'
+        active=self._active_class()
+        students=[dict(student_id=s.student_id,name=s.name,gender=s.gender,usual=s.usual,scores=s.scores,enrollment=s.enrollment) for s in self.students]
+        notes=active.get('report_notes',{})
+        if self._notes_owner==self.active_class_id:
+            notes={key:editor.get('1.0','end-1c') for key,editor in self.report_editors.items()}
+        if self.class_contains_record(students,notes):return '所选班已有学生信息、成绩、重修标记或单班教师意见。'
+        return ''
 
     def navigate_from_settings(self,index):
         if self.apply_class_settings():self.notebook.select(index)
@@ -844,6 +902,26 @@ class ReviewFeatures:
             messagebox.showerror('科目未打开',str(exc));return
         self.current_course_record=None;self.update_course_archive_text();self.update_subject_combo()
 
+    def delete_current_subject(self):
+        self.commit_editors()
+        name=self.subject_display_name()
+        if not messagebox.askyesno('删除当前科目',f'将删除科目“{name}”及其全部教学班的本地草稿。\n\n确认后先保存并备份整门课；备份失败不会删除。已导出文件保留。\n\n是否继续？',default='no'):return
+        if not self.save_autosaved_draft():
+            messagebox.showerror('科目未删除','保存失败，未执行删除。'+self.save_status.get());return
+        try:self.backup_course('删除科目前')
+        except Exception as exc:
+            messagebox.showerror('科目未删除','整门课备份失败，未执行删除。'+str(exc));return
+        path=self.autosave_draft_path()
+        try:
+            if path.exists():path.unlink()
+            self.subject_drafts=[item for item in self.subject_drafts if item.id!=self.current_subject_id]
+            self.save_subject_index()
+            self.current_subject_id='subject-'+str(uuid.uuid4())
+            self.reset_for_new_subject()
+            if not self.save_autosaved_draft():raise OSError(self.save_status.get())
+            self.update_subject_combo()
+        except Exception as exc:messagebox.showerror('删除科目失败','删除前的完整备份已保存在“删除科目前”文件夹。'+str(exc))
+
     def create_new_subject(self):
         self.commit_editors();self.save_autosaved_draft()
         self.current_subject_id='subject-'+datetime.now().strftime('%Y%m%d%H%M%S%f')
@@ -928,9 +1006,8 @@ class ReviewFeatures:
         self.leave_combined_entry()
         self.commit_editors();self._capture_class_state()
         if not self.class_var.get().strip():
-            messagebox.showinfo('请先填写当前教学班名称','请在基本设置中填写当前教学班名称，再新增教学班。');return
-        if name is None:name=simpledialog.askstring('新增教学班','填写新教学班名称，共用本课程的题型、目标和成绩权重。',parent=self)
-        if name is None:return
+            self.class_var.set(self.next_class_name());self._capture_class_state()
+        if name is None:name=self.next_class_name(len(self.class_rosters)+1)
         name=str(name).strip()
         if not name or any(r['class_name'].strip()==name for r in self.class_rosters):
             messagebox.showerror('教学班未创建','名称不能为空，也不能与本课程的已有教学班重名。');return
@@ -940,30 +1017,35 @@ class ReviewFeatures:
         self.class_rosters.append(roster)
         self.switch_teaching_class(roster['id'])
         if self.active_class_id==roster['id']:
-            self.combined_notes={};self.save_autosaved_draft()
+            self.save_autosaved_draft()
+            self.settings_name_entry.focus_set();self.settings_name_entry.selection_range(0,'end');self.settings_name_entry.icursor('end')
         else:
             self.class_rosters.pop();self._sync_class_controls()
 
     def remove_teaching_class(self):
-        self.leave_combined_entry()
-        if len(self.class_rosters)<2:
-            messagebox.showinfo('移除教学班','每个科目至少保留一个教学班。');return
-        self.commit_editors();self._capture_class_state()
+        self.leave_combined_entry();self.commit_editors();self._capture_class_state()
+        reason=self.class_deletion_reason()
+        if reason:
+            self._sync_class_controls();messagebox.showinfo('不能删除所选班',reason);return
         name=self._active_class()['class_name']
-        if not messagebox.askyesno('移除当前班',f'先备份整门课，再移除“{name}”及其成绩。其他班的成绩保留，合并意见需重新填写。是否继续？',default='no'):return
+        if not messagebox.askyesno('删除空教学班',f'确定删除空教学班“{name}”？删除前将备份整门课，其他班和合并意见保留。',default='no'):return
+        # Recheck after the modal dialog before saving or mutating any roster.
+        reason=self.class_deletion_reason()
+        if reason:
+            self._sync_class_controls();messagebox.showinfo('不能删除所选班',reason);return
         if not self.save_autosaved_draft():
-            messagebox.showerror('移除已停止',self.save_status.get());return
+            messagebox.showerror('删除已停止',self.save_status.get());return
         backup=self._build_config(True)
         try:
             self.backup_course('移除教学班前')
             config=copy.deepcopy(backup)
             groups=[r for r in config['class_rosters'] if r['id']!=self.active_class_id]
-            config.update(class_rosters=groups,active_class_id=groups[0]['id'],combined_notes={},report_scope='current')
+            config.update(class_rosters=groups,active_class_id=groups[0]['id'],report_scope='current')
             self.apply_config_dict(config,autosave_after_apply=False)
             if not self.save_autosaved_draft():raise OSError(self.save_status.get())
         except Exception as exc:
             self.apply_config_dict(backup,autosave_after_apply=False)
-            messagebox.showerror('教学班未移除',str(exc))
+            messagebox.showerror('教学班未删除',str(exc))
 
     def enrollment_scope_changed(self):
         self.commit_editors();self.statistics_data=b'';self.recalculate_and_reload();self.schedule_autosave()

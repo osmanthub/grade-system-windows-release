@@ -272,7 +272,8 @@ class WindowsReviewTest(unittest.TestCase):
         for index in range(3):
             name=f'流程第{index+1}班'
             if index:
-                with patch('windows_review_ui.simpledialog.askstring',return_value=name):c.class_add_button.invoke()
+                c.class_add_button.invoke()
+                c.settings_class_name.set(name);c.class_apply_button.invoke()
                 self.assertEqual(c.students,[])
             else:
                 c.settings_class_name.set(name);c.settings_class_rows.set(str(len(c.students)));c.class_apply_button.invoke()
@@ -395,7 +396,131 @@ class WindowsReviewTest(unittest.TestCase):
         c.enrollment_scope.set('all');c.refresh_attainment()
         self.assertIn('学生 1 人',c.attainment_summary_text.get('1.0','end'))
 
+    def test_instant_class_buttons_rename_and_three_class_reopen(self):
+        c=self.app;config=self.config();config.update(class_name='',students=[],student_count=0)
+        c.apply_config_dict(config);c.notebook.select(0);c.update()
+        c.combined_notes['reflection']='保留合并意见'
+        c.class_add_button.invoke();c.update()
+        self.assertEqual([r['class_name'] for r in c.class_rosters],['教学班 1','教学班 2'])
+        self.assertEqual(c.class_var.get(),'教学班 2')
+        self.assertTrue(c.settings_name_entry.selection_present())
+        c.settings_class_name.set('直接编辑第二班')
+        c.class_add_button.invoke();c.update()
+        self.assertEqual([r['class_name'] for r in c.class_rosters],['教学班 1','直接编辑第二班','教学班 3'])
+        self.assertEqual(c.class_settings_table.selection(),(c.active_class_id,))
+        self.assertIn('3',c.class_count_text.get())
+        self.assertEqual(c.combined_notes['reflection'],'保留合并意见')
+        c.save_autosaved_draft();saved=json.loads(c.autosave_draft_path().read_text())
+        c.reset_for_new_subject();c.apply_config_dict(saved)
+        self.assertEqual(len(c.class_rosters),3);self.assertEqual(c.class_var.get(),'教学班 3')
+        self.assertEqual(c.combined_notes['reflection'],'保留合并意见')
+        import tkinter as tk
+        page=c.nametowidget(c.notebook.tabs()[0])
+        canvas=next(child for child in page.winfo_children() if isinstance(child,tk.Canvas))
+        canvas.yview_moveto(1);c.update()
+        self.assertTrue(c.class_add_button.winfo_ismapped());self.assertTrue(c.class_remove_button.winfo_ismapped())
+        self.assertLess(c.class_add_button.winfo_rooty(),canvas.winfo_rooty())
+        canvas.yview_moveto(0)
+        for width,height in [(1320,860),(1160,720)]:
+            c.geometry(f'{width}x{height}');c.update()
+            for button in [c.class_add_button,c.class_remove_button]:
+                self.assertTrue(button.winfo_ismapped())
+                self.assertLessEqual(button.winfo_rooty()+button.winfo_height(),c.winfo_rooty()+c.winfo_height())
+        c.geometry('1320x860')
+
+    def test_empty_class_delete_locks_and_preserves_other_data(self):
+        from windows_app import StudentRow
+        c=self.app;c.apply_config_dict(self.config());first=c.active_class_id
+        original=copy.deepcopy(c.students);c.combined_notes['reflection']='删除空班也保留'
+        c.add_teaching_class('锁定测试空班');second=c.active_class_id
+        c.students=[StudentRow('','','','',['','',''])];c.student_count_var.set('1');c.reload_student_table()
+        c.refresh_class_settings();self.assertFalse(c.class_remove_button.instate(['disabled']))
+        for field,value in [('student_id','ID'),('name','姓名'),('gender','女'),('usual','0'),('enrollment','重修'),('scores',['0','',''])]:
+            blank=StudentRow('','','','',['','','']);setattr(blank,field,value);c.students=[blank]
+            c.refresh_class_settings();self.assertTrue(c.class_remove_button.instate(['disabled']))
+            self.assertTrue(c.class_delete_status.get().startswith('不能删除'))
+            with patch('windows_review_ui.messagebox.showinfo') as info,patch('windows_review_ui.messagebox.askyesno') as confirmation:
+                c.remove_teaching_class();info.assert_called_once();confirmation.assert_not_called()
+            self.assertEqual(len(c.class_rosters),2)
+        c.students=[StudentRow('','','','',['','',''])]
+        c.report_editors['reflection'].insert('1.0','已有单班教师意见');c.refresh_class_settings()
+        self.assertTrue(c.class_remove_button.instate(['disabled']))
+        with patch('windows_review_ui.messagebox.showinfo'),patch('windows_review_ui.messagebox.askyesno') as confirmation:
+            c.remove_teaching_class();confirmation.assert_not_called()
+        c.report_editors['reflection'].delete('1.0','end');c.refresh_class_settings()
+        before=copy.deepcopy(c._build_config(True))
+        with patch('windows_review_ui.messagebox.askyesno',return_value=False) as confirmation:
+            c.remove_teaching_class()
+            self.assertEqual(confirmation.call_args.kwargs['default'],'no')
+            self.assertIn('锁定测试空班',confirmation.call_args.args[1])
+        self.assertEqual(c._build_config(True),before)
+        with patch('windows_review_ui.messagebox.askyesno',return_value=True):c.remove_teaching_class()
+        self.assertEqual(c.active_class_id,first);self.assertEqual(c.students,original)
+        self.assertEqual(c.combined_notes['reflection'],'删除空班也保留')
+        self.assertTrue(c.class_remove_button.instate(['disabled']))
+        with patch('windows_review_ui.messagebox.showinfo'),patch('windows_review_ui.messagebox.askyesno') as confirmation:
+            c.remove_teaching_class();confirmation.assert_not_called()
+        self.assertTrue(list((c.subject_draft_dir()/'移除教学班前').glob('*.json')))
+
+    def test_live_class_rename_switch_close_and_duplicate_protection(self):
+        c=self.app;c.apply_config_dict(self.config());first=c.active_class_id
+        c.add_teaching_class('第二班');c.add_teaching_class('第三班');third=c.active_class_id
+        c.notebook.select(0);c.update()
+        c.settings_class_rows.set('5')
+        c.settings_class_name.set('第三班即时改名')
+        self.assertEqual(c.settings_class_rows.get(),'5')
+        self.assertEqual(c.class_var.get(),'第三班即时改名')
+        self.assertEqual(c.class_settings_table.item(third,'values')[0],'第三班即时改名')
+        c.class_settings_table.selection_set(first);c.settings_class_selected();c.update()
+        self.assertEqual(next(r for r in c.class_rosters if r['id']==third)['class_name'],'第三班即时改名')
+        c.switch_teaching_class(third)
+        c.settings_class_name.set('关闭前直接改名')
+        with patch.object(c,'destroy') as destroy:c.on_close();destroy.assert_called_once()
+        saved=json.loads(c.autosave_draft_path().read_text())
+        self.assertEqual(next(r for r in saved['class_rosters'] if r['id']==third)['class_name'],'关闭前直接改名')
+        c.apply_config_dict(saved)
+        self.assertEqual(c.settings_class_name.get(),'关闭前直接改名')
+        c.settings_class_name.set('审核测试')
+        c.refresh_class_settings();c.save_autosaved_draft()
+        self.assertEqual(c.settings_class_name.get(),'审核测试')
+        self.assertIn('已存在',c.class_name_status.get())
+        self.assertEqual(c.class_var.get(),'关闭前直接改名')
+        c.switch_teaching_class(first)
+        self.assertEqual(c.class_var.get(),'审核测试')
+        self.assertEqual(next(r for r in c.class_rosters if r['id']==third)['class_name'],'关闭前直接改名')
+
+    def test_delete_subject_requires_save_and_backup(self):
+        c=self.app;c.apply_config_dict(self.config());c.add_teaching_class('整课删除测试班')
+        c.combined_notes['reflection']='整课合并意见';c.save_autosaved_draft()
+        original_id=c.current_subject_id;path=c.autosave_draft_path();old_bytes=path.read_bytes()
+        with patch('windows_review_ui.messagebox.askyesno',return_value=False) as confirm,patch.object(c,'save_autosaved_draft') as save,patch.object(c,'backup_course') as backup:
+            c.delete_current_subject();save.assert_not_called();backup.assert_not_called()
+            self.assertEqual(confirm.call_args.kwargs['default'],'no')
+            self.assertIn('备份',confirm.call_args.args[1])
+        self.assertEqual(path.read_bytes(),old_bytes)
+        with patch('windows_review_ui.messagebox.askyesno',return_value=True),patch.object(c,'save_autosaved_draft',return_value=False),patch.object(c,'backup_course') as backup,patch('windows_review_ui.messagebox.showerror'):
+            c.delete_current_subject();backup.assert_not_called()
+        self.assertEqual(path.read_bytes(),old_bytes);self.assertEqual(c.current_subject_id,original_id)
+        with patch('windows_review_ui.messagebox.askyesno',return_value=True),patch.object(c,'backup_course',side_effect=OSError('模拟备份失败')),patch('windows_review_ui.messagebox.showerror') as error:
+            c.delete_current_subject();error.assert_called_once()
+        self.assertTrue(path.exists());self.assertEqual(c.current_subject_id,original_id)
+        before=json.loads(path.read_text());folder=c.subject_draft_dir()/'删除科目前'
+        with patch('windows_review_ui.messagebox.askyesno',return_value=True):c.delete_current_subject()
+        self.assertFalse(path.exists());self.assertNotEqual(c.current_subject_id,original_id)
+        backups=[json.loads(p.read_text()) for p in folder.glob(original_id+'_*.json')]
+        self.assertTrue(backups)
+        self.assertEqual(backups[-1]['class_rosters'],before['class_rosters'])
+        self.assertEqual(backups[-1]['combined_notes']['reflection'],'整课合并意见')
+
 class HeadlessRoutingTest(unittest.TestCase):
+    def test_empty_class_record_guard_preserves_zero_and_notes(self):
+        from windows_review_ui import ReviewFeatures
+        blank=dict(student_id='',name='',gender='',usual='',scores=['',''],enrollment='正常')
+        self.assertFalse(ReviewFeatures.class_contains_record([blank,blank],{}))
+        for changes in [dict(student_id='1'),dict(name='姓名'),dict(gender='女'),dict(usual=0),dict(scores=[0,'']),dict(enrollment='重修')]:
+            self.assertTrue(ReviewFeatures.class_contains_record([dict(blank,**changes)],{}))
+        self.assertTrue(ReviewFeatures.class_contains_record([blank],{'reflection':'单班意见'}))
+
     def test_combined_model_writes_only_origin_class(self):
         from types import SimpleNamespace
         from windows_app import StudentRow
