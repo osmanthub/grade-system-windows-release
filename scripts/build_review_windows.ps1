@@ -22,23 +22,27 @@ python scripts/verify_review_tree.py "$target"
 Assert-Success 'Installed content scan'
 $appPath = Join-Path $target 'GradeSystemReview.exe'
 if ((Get-FileHash $appPath).Hash -ne (Get-FileHash 'dist/GradeSystemReview/GradeSystemReview.exe').Hash) { throw 'Installed executable mismatch' }
-$shell=New-Object -ComObject WScript.Shell
-$lnk=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) '学生一体化成绩系统审核版.lnk'
-if (!(Test-Path -LiteralPath $lnk) -or $shell.CreateShortcut($lnk).TargetPath -ne $appPath) { throw 'Desktop shortcut missing or incorrect' }
-Write-Host 'Verified per-user install and desktop shortcut target'
+$desktop=[Environment]::GetFolderPath('DesktopDirectory')
+$lnk=Join-Path $desktop '学生一体化成绩系统审核版.lnk'
+if (!(Test-Path -LiteralPath $lnk)) {
+    Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' | Select-Object Name | Format-List
+    throw 'Desktop shortcut missing after default installation'
+}
+Write-Host 'Verified per-user installation and Chinese shortcut name'
 $env:APPDATA=Join-Path $env:RUNNER_TEMP '审核验证\空白用户'
 $oldPath=$env:Path
 try {
     $env:Path="$env:WINDIR\system32;$env:WINDIR"
     $env:PYTHONHOME=$null
     $env:PYTHONPATH=$null
-    Start-Process -FilePath $lnk
+    Start-Process -FilePath $lnk -WorkingDirectory $desktop
     for ($i=0;$i -lt 20;$i++) {
         Start-Sleep -Milliseconds 400
         $proc=Get-Process -Name GradeSystemReview -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $appPath } | Select-Object -First 1
         if ($proc) { break }
     }
     if (!$proc) { throw 'Could not start installed application through its desktop shortcut' }
+    Write-Host 'Desktop shortcut started the installed executable with the system-only PATH'
 } finally {
     $env:Path=$oldPath
 }

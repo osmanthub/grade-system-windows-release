@@ -22,6 +22,6 @@ WizardStyle=modern
 Source: "..\dist\GradeSystemReview\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
 Name: "{group}\{#ReviewName}"; Filename: "{app}\GradeSystemReview.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\{#ReviewName}"; Filename: "{app}\GradeSystemReview.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\{#ReviewName}"; Filename: "{app}\GradeSystemReview.exe"; WorkingDir: "{app}"
 [Run]
 Filename: "{app}\GradeSystemReview.exe"; Description: "启动{#ReviewName}"; Flags: postinstall nowait skipifsilent
