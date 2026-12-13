@@ -25,11 +25,27 @@ HEADER_ALIASES = {
     "平时成绩": "usual",
     "过程性成绩": "usual",
     "usual": "usual",
+    "修读性质": "enrollment",
+    "修读类型": "enrollment",
+    "是否重修": "enrollment",
+    "enrollment": "enrollment",
 }
 
 
 def _clean(value: Any) -> str:
     return "" if value is None else str(value).strip()
+
+
+def normalize_enrollment(value: Any, default: str = "") -> str:
+    """Normalize an optional enrollment label, leaving omitted updates empty."""
+    import unicodedata
+    raw=unicodedata.normalize("NFKC", _clean(value)).lower()
+    if not raw:return default
+    if raw in {"正常","正常修读","初修","首次修读","普通","否","0","false","no","n"}:
+        return "正常"
+    if raw in {"重修","是","1","true","yes","y"}:
+        return "重修"
+    raise ValueError(f"修读性质“{_clean(value)}”无法识别，请填写“正常”或“重修”。")
 
 
 def _normalized_header(value: str) -> str:
@@ -92,7 +108,7 @@ def _headerless_mapping(row: list[str], question_ids: list[str], column_mapping:
                 q_index = int(key[1:]) - 1
                 if 0 <= q_index < len(question_ids):
                     mapping["questions"][q_index] = int(index)
-            elif key in {"student_id", "name", "gender", "usual"}:
+            elif key in {"student_id", "name", "gender", "usual", "enrollment"}:
                 mapping[key] = int(index)
         if "student_id" not in mapping:
             raise ValueError("无表头导入需要指定“学号”列映射。")
@@ -147,12 +163,13 @@ def build_student_import_plan(
             "name": _value_at(values, mapping.get("name")),
             "gender": _value_at(values, mapping.get("gender")),
             "usual": _value_at(values, mapping.get("usual")),
+            "enrollment": normalize_enrollment(_value_at(values, mapping.get("enrollment"))),
             "score_updates": scores,
             "has_score_columns": has_score_columns,
             "status": status,
         }
         rows.append(row)
-        preview.append({"source_row": source_row_number, "status": status, "student_id": student_id, "name": row["name"], "gender": row["gender"]})
+        preview.append({"source_row": source_row_number, "status": status, "student_id": student_id, "name": row["name"], "gender": row["gender"], "enrollment": row["enrollment"]})
 
     if not rows:
         raise ValueError("没有可导入的有效学号。现有学生成绩保持不变。")
@@ -160,21 +177,26 @@ def build_student_import_plan(
 
 
 def _normalized_student(student: dict[str, Any], question_count: int) -> dict[str, Any]:
-    scores = [_clean(value) for value in list(student.get("scores") or [])[:question_count]]
-    scores.extend([""] * (question_count - len(scores)))
-    return {
+    scores = [_clean(value) for value in list(student.get("scores") or [])]
+    scores.extend([""] * max(0, question_count - len(scores)))
+    result=deepcopy(student)
+    result.update({
         "student_id": _clean(student.get("student_id")),
         "name": _clean(student.get("name")),
         "gender": _clean(student.get("gender")),
         "usual": _clean(student.get("usual")),
         "scores": scores,
-    }
+        "enrollment": normalize_enrollment(student.get("enrollment"), default="正常"),
+    })
+    return result
 
 
 def apply_student_import_plan(existing_students: list[dict[str, Any]], plan: dict[str, Any], question_count: int) -> list[dict[str, Any]]:
     result = [_normalized_student(student, question_count) for student in deepcopy(existing_students)]
     by_id = {student["student_id"]: student for student in result if student["student_id"]}
-    blank_rows = [student for student in result if not student["student_id"] and not student["name"]]
+    blank_rows = [student for student in result
+                  if not any(student[key] for key in ("student_id", "name", "gender", "usual"))
+                  and not any(student["scores"]) and student["enrollment"] == "正常"]
 
     for update in plan["rows"]:
         student = by_id.get(update["student_id"])
@@ -184,7 +206,7 @@ def apply_student_import_plan(existing_students: list[dict[str, Any]], plan: dic
             else:
                 student = _normalized_student({}, question_count)
                 result.append(student)
-        for field in ("student_id", "name", "gender", "usual"):
+        for field in ("student_id", "name", "gender", "usual", "enrollment"):
             value = _clean(update.get(field))
             if value:
                 student[field] = value
@@ -196,6 +218,9 @@ def apply_student_import_plan(existing_students: list[dict[str, Any]], plan: dic
 
 
 def run_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    if "class_rosters" in payload:
+        from class_scope import plan_combined_import
+        return {"ok": True, **plan_combined_import(payload.get("text") or "", payload["class_rosters"], payload.get("question_ids") or [])}
     existing_students = payload.get("existing_students") or []
     question_ids = payload.get("question_ids") or []
     plan = build_student_import_plan(payload.get("text") or "", existing_students, question_ids, payload.get("column_mapping"))

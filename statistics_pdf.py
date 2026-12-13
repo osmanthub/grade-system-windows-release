@@ -15,6 +15,7 @@ import statistics
 import sys
 
 from grade_workbook import parse_points_text
+from enrollment_scope import select_students
 from class_scope import prepare_config, is_merged, class_counts
 
 SECTIONS = {
@@ -249,11 +250,12 @@ def preview_statistics(config: dict) -> dict:
     Empty selection and missing exams return a readable state, not a stale PDF.
     ``pages`` is extra plain metadata useful for numerical consistency checks.
     """
-    config = prepare_config(config)
+    config = select_students(prepare_config(config))
     roster = [s for s in config.get("students", []) if str(s.get("student_id", "")).strip() or str(s.get("name", "")).strip()]
     output = dict(pdf=b"", titles=[], roster=len(roster), complete=0, usual="待录全", exam="待录全", total="待录全", message="", exportable=False, pages=[])
+    output["enrollment_counts"] = config["_enrollment_counts"]
     if not roster:
-        output["message"] = "请先填写学生名单和各题得分。"
+        output["message"] = config["_enrollment_notice"] + "当前范围没有学生，请调整修读范围。"
         return output
     if config.get("question_type_edits"):
         raise ValueError("请先在“题型与目标”中应用题型设置。")
@@ -367,6 +369,8 @@ def preview_statistics(config: dict) -> dict:
                 rows.append((name,f"{labels}　得分率 {rate:.2f}%"))
                 values.append((name,rate))
             add_chunks(key,title,rows,values,"平均得分率")
+    if config["_enrollment_notice"]:
+        pages.insert(0,Page("enrollment","修读性质与统计范围",[("统计范围",config["_enrollment_notice"]),("完整成绩", "成绩单及完整工作簿保留全部学生。本报告按选定范围统计。")]))
     counts=class_counts(config,[q[2] for q in questions])
     if counts:
         scope_rows=[(c["class_name"],f"名单 {c['roster']} 人，期末录全 {c['complete']} 人，可计算达成度 {c['attainment_contributing']} 人") for c in counts]+[("合并计算口径","期末统计只计入各题已录全的学生。计算达成度时，若平时成绩有权重，还须录全平时成绩。每人计一次。")]

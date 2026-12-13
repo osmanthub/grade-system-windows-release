@@ -41,6 +41,7 @@ class StudentRow:
     gender: str
     usual: str
     scores: list[str]
+    enrollment: str = "正常"
 
 
 @dataclass
@@ -234,8 +235,13 @@ class EditableTreeview(ttk.Treeview):
         self._edit_item = item
         self._edit_column = column_id
         self._active_column_index = column_index
-        self._entry = ttk.Entry(self, font=("Microsoft YaHei UI", getattr(self.winfo_toplevel(), "entry_font_size", 11)))
-        self._entry.insert(0, current)
+        if column_id == "enrollment":
+            self._entry = ttk.Combobox(self, values=["正常", "重修"], state="readonly", font=("Microsoft YaHei UI", getattr(self.winfo_toplevel(), "entry_font_size", 11)))
+            self._entry.set(current or "正常")
+            self._entry.bind('<<ComboboxSelected>>', lambda event: self._commit_entry())
+        else:
+            self._entry = ttk.Entry(self, font=("Microsoft YaHei UI", getattr(self.winfo_toplevel(), "entry_font_size", 11)))
+        if column_id != "enrollment": self._entry.insert(0, current)
         self._entry.place(x=x, y=y, width=width, height=height)
         self._entry.focus_set()
         self._entry.icursor(tk.END)
@@ -654,10 +660,10 @@ class GradeWindowsApp(tk.Tk):
         if self.student_table is not None:
             self.student_table.destroy()
 
-        columns = ["index", "student_id", "name", "gender", "usual", "final", "total"]
+        columns = ["index", "student_id", "name", "gender", "usual", "final", "total", "enrollment"]
         columns.extend([f"type:{item.name}" for item in self.question_types])
         columns.extend([f"q:{question['qid']}" for question in self.question_scores])
-        editable = {"student_id", "name", "gender", "usual"} | {f"q:{question['qid']}" for question in self.question_scores}
+        editable = {"student_id", "name", "gender", "usual", "enrollment"} | {f"q:{question['qid']}" for question in self.question_scores}
         self.student_table = EditableTreeview(
             self.student_table_container,
             columns=columns,
@@ -677,6 +683,7 @@ class GradeWindowsApp(tk.Tk):
             "usual": "平时成绩",
             "final": "期末成绩",
             "total": "总评成绩",
+            "enrollment": "修读性质",
         }
         for column in columns:
             if column.startswith("type:"):
@@ -715,6 +722,7 @@ class GradeWindowsApp(tk.Tk):
             student.usual,
             clean_number(self.final_score(student)),
             clean_number(self.total_score(student)),
+            student.enrollment,
         ]
         values.extend(clean_number(self.type_score(student, item.name)) for item in self.question_types)
         values.extend(student.scores[index] if index < len(student.scores) else "" for index, _ in enumerate(self.question_scores))
@@ -762,6 +770,8 @@ class GradeWindowsApp(tk.Tk):
                 student.gender = value
             elif column == "usual":
                 student.usual = value
+            elif column == "enrollment":
+                student.enrollment = value if value in ("正常", "重修") else "正常"
             elif column.startswith("q:"):
                 qid = column[2:]
                 for index, question in enumerate(self.question_scores):
@@ -868,6 +878,8 @@ class GradeWindowsApp(tk.Tk):
                 student.gender = value
             elif column == "usual":
                 student.usual = value
+            elif column == "enrollment":
+                student.enrollment = value if value in ("正常", "重修") else "正常"
             elif column.startswith("q:"):
                 qid = column[2:]
                 for index, question in enumerate(self.question_scores):
@@ -1061,7 +1073,7 @@ class GradeWindowsApp(tk.Tk):
         return len(digits) >= 4
 
     def clipboard_mapping(self, headers: list[str]) -> dict:
-        mapping = {"student_id": None, "name": None, "gender": None, "usual": None, "questions": [None] * len(self.question_scores)}
+        mapping = {"student_id": None, "name": None, "gender": None, "usual": None, "enrollment": None, "questions": [None] * len(self.question_scores)}
         for index, raw in enumerate(headers):
             header = self.normalized_header(raw)
             if header in {"序号", "编号", "index", "no", "no."}:
@@ -1072,6 +1084,8 @@ class GradeWindowsApp(tk.Tk):
                 mapping["name"] = index
             elif mapping["gender"] is None and ("性别" in header or header == "gender"):
                 mapping["gender"] = index
+            elif header in {"修读性质", "修读类型", "enrollment"}:
+                mapping["enrollment"] = index
             elif mapping["usual"] is None and ("平时" in header or "过程" in header or header == "usual"):
                 mapping["usual"] = index
             elif any(key in header for key in ("期末", "总评", "总分", "平均", "得分率")):
@@ -1114,7 +1128,7 @@ class GradeWindowsApp(tk.Tk):
             return parts[index] if index is not None and 0 <= index < len(parts) else ""
 
         scores = [value(index) for index in mapping["questions"]]
-        return StudentRow(value(mapping["student_id"]), value(mapping["name"]), value(mapping["gender"]), value(mapping["usual"]), scores)
+        return StudentRow(value(mapping["student_id"]), value(mapping["name"]), value(mapping["gender"]), value(mapping["usual"]), scores, value(mapping.get("enrollment")) or "正常")
 
     def import_from_excel(self) -> None:
         selected = filedialog.askopenfilename(
@@ -1499,7 +1513,7 @@ class GradeWindowsApp(tk.Tk):
                 scores = [str(value) for value in (item.get("scores") or [])]
                 if len(scores) < len(self.question_scores):
                     scores.extend([""] * (len(self.question_scores) - len(scores)))
-                self.students.append(StudentRow(str(item.get("student_id", "")), str(item.get("name", "")), str(item.get("gender", "")), str(item.get("usual", "")), scores[: len(self.question_scores)]))
+                self.students.append(StudentRow(str(item.get("student_id", "")), str(item.get("name", "")), str(item.get("gender", "")), str(item.get("usual", "")), scores[: len(self.question_scores)], str(item.get("enrollment") or "正常")))
             self.student_count_var.set(str(len(self.students)))
         self.reload_question_goal_tables()
         self.configure_student_table()
@@ -1692,7 +1706,7 @@ class GradeWindowsApp(tk.Tk):
             "question_types": [{"name": item.name, "count": item.count, "points": item.points} for item in self.question_types],
             "knowledge_points": [{"name": item.name, "question_ids": item.question_ids} for item in self.knowledge_items],
             "target_points": [{"name": item.name, "question_ids": item.question_ids} for item in self.target_items],
-            "students": [{"student_id": item.student_id, "name": item.name, "gender": item.gender, "usual": item.usual, "scores": item.scores} for item in saved_students],
+            "students": [{"student_id": item.student_id, "name": item.name, "gender": item.gender, "usual": item.usual, "scores": item.scores, "enrollment": item.enrollment} for item in saved_students],
         }
 
     def generate_products(self, focus: str) -> None:

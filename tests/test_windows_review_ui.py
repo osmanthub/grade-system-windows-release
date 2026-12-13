@@ -18,6 +18,17 @@ class WindowsReviewTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.app.destroy();cls.env.stop();cls.scratch.cleanup()
+    def setUp(self):
+        # Unanticipated modal dialogs must fail CI promptly rather than hang.
+        self.callback_errors=[]
+        previous=self.app.report_callback_exception
+        self.app.report_callback_exception=lambda kind,value,trace:self.callback_errors.append(str(value))
+        self.addCleanup(setattr,self.app,'report_callback_exception',previous)
+        for name in ['showinfo','showwarning','showerror','askokcancel','askyesno','askyesnocancel','askretrycancel']:
+            blocker=patch('tkinter.messagebox.'+name,side_effect=AssertionError('Unexpected modal dialog: '+name))
+            blocker.start();self.addCleanup(blocker.stop)
+    def tearDown(self):
+        self.assertEqual(self.callback_errors,[],f'Tk callback errors: {self.callback_errors}')
     def config(self):
         return dict(course_name='模拟课程',class_name='审核测试',term='模拟学期',student_count=2,usual_weight=.3,final_weight=.7,
             output_dir=self.scratch.name,question_types=[dict(name='选择题',count=2,points='2、3'),dict(name='证明题',count=1,points='5')],
@@ -264,7 +275,7 @@ class WindowsReviewTest(unittest.TestCase):
                 with patch('windows_review_ui.simpledialog.askstring',return_value=name):c.class_add_button.invoke()
                 self.assertEqual(c.students,[])
             else:
-                c.settings_class_name.set(name);c.settings_class_rows.set('0');c.class_apply_button.invoke()
+                c.settings_class_name.set(name);c.settings_class_rows.set(str(len(c.students)));c.class_apply_button.invoke()
             ids.append(c.active_class_id)
             c.settings_class_rows.set('1');c.class_apply_button.invoke()
             c.basic_entry_button.invoke();c.update()
@@ -306,5 +317,98 @@ class WindowsReviewTest(unittest.TestCase):
         c.apply_config_dict(saved);self.assertEqual(len(c.class_rosters),3)
         c.switch_teaching_class(ids[2]);self.assertEqual(c.students[0].student_id,'FLOW2')
         self.assertEqual(c.students[0].scores,['1','2','5'])
+
+    def test_combined_entry_routes_edits_paste_and_restore(self):
+        from windows_app import StudentRow
+        c=self.app;c.apply_config_dict(self.config());first=c.active_class_id
+        c.add_teaching_class('合班录入二班');second=c.active_class_id
+        c.students=[StudentRow('COM2','模拟合班学生二','男','80',['1','2','3'])]
+        c.student_count_var.set('1');c.reload_student_table()
+        c.add_teaching_class('合班录入三班');third=c.active_class_id
+        c.add_student();c.switch_teaching_class(first)
+        c.notebook.select(2);c.update();c.entry_scope.set('all');c.entry_scope_changed();c.update()
+        self.assertEqual(len(c.student_table.get_children()),4)
+        self.assertIsNotNone(c.frozen_class_table)
+        self.assertEqual(c.frozen_class_table.item('2','values'),('合班录入二班',))
+        self.assertNotIn('class',c.student_table.editable_columns)
+        self.assertEqual(c.report_scope.get(),'current')
+        c.on_table_edit(c.student_table,'1','q:Q1','0')
+        c.on_table_edit(c.student_table,'2','q:Q3','4')
+        c.on_table_edit(c.student_table,'2','enrollment','重修')
+        c.student_table.start_edit('2','usual');c.update()
+        c.student_table._entry.delete(0,'end');c.student_table._entry.insert(0,'91')
+        # Radio changes its variable before committing the last edit.
+        c.entry_scope.set('current');c.entry_scope_changed();c.update()
+        self.assertEqual(c.students[0].usual,'90')
+        self.assertEqual(next(r for r in c.class_rosters if r['id']==second)['students'][0]['usual'],'91')
+        c.entry_scope.set('all');c.entry_scope_changed();c.update()
+        with patch('windows_review_ui.messagebox.askokcancel',return_value=True),patch('windows_review_ui.messagebox.showerror') as error:
+            c.review_student_import('班级\t学号\t姓名\t性别\t平时成绩\tQ1\tQ2\tQ3\n合班录入三班\tCOM3\t模拟合班学生三\t女\t88\t2\t3\t5')
+            c.review_student_import('学号\tQ2\nT001\t1\nCOM2\t3')
+            error.assert_not_called()
+        before=copy.deepcopy(c._build_config(True)['class_rosters'])
+        with patch('windows_review_ui.messagebox.showerror') as error:
+            c.review_student_import('学号\t姓名\nUNKNOWN\t无法归班');error.assert_called_once()
+        self.assertEqual(c._build_config(True)['class_rosters'],before)
+        with patch('windows_review_ui.messagebox.showinfo') as info:
+            c.add_student();c.delete_student();self.assertEqual(info.call_count,2)
+        self.assertEqual(c._build_config(True)['class_rosters'],before)
+        with self.assertRaises(ValueError):c.apply_imported_workbook(self.config())
+        self.assertEqual(len(c._output_config()['students']),2)
+        c.report_scope.set('all');c.report_scope_changed()
+        self.assertEqual(len(c._output_config()['students']),4)
+        c.save_autosaved_draft();saved=json.loads(c.autosave_draft_path().read_text())
+        self.assertEqual(saved['entry_scope'],'all')
+        c.apply_config_dict(saved);self.assertEqual(c._build_config(True)['class_rosters'],before)
+        c.switch_teaching_class(second);self.assertEqual(c.entry_scope.get(),'current')
+        self.assertEqual(c.students[0].scores,['1','3','4']);self.assertEqual(c.students[0].usual,'91')
+        self.assertEqual(c.students[0].enrollment,'重修')
+        c.switch_teaching_class(third);self.assertEqual(c.students[0].student_id,'COM3')
+        self.assertEqual(c.students[0].scores,['2','3','5'])
+        c.entry_scope.set('all');c.entry_scope_changed();c.notebook.select(0);c.update()
+        self.assertEqual(c.entry_scope.get(),'current')
+        self.assertTrue(list((c.subject_draft_dir()/'合班导入前').glob('*.json')))
+
+    def test_enrollment_filter_persists_without_hiding_entry_rows(self):
+        from statistics_pdf import preview_statistics
+        c=self.app;c.apply_config_dict(self.config());c.notebook.select(2);c.update()
+        self.assertEqual(c.enrollment_scope.get(),'regular')
+        c.on_table_edit(c.student_table,'1','enrollment','重修')
+        for scope in ['regular','retake','all']:
+            c.enrollment_scope.set(scope);c.enrollment_scope_changed()
+            self.assertEqual(len(c.students),2)
+            self.assertEqual(len(c._output_config()['students']),2)
+            result=preview_statistics(c._output_config())
+            self.assertEqual(result['roster'],2 if scope=='all' else 1)
+        c.enrollment_scope.set('retake');c.enrollment_scope_changed();c.save_autosaved_draft()
+        saved=json.loads(c.autosave_draft_path().read_text())
+        c.apply_config_dict(saved)
+        self.assertEqual(c.enrollment_scope.get(),'retake')
+        self.assertEqual(c.students[1].enrollment,'重修')
+        c.enrollment_scope.set('all')
+        config=self.config();config['students'][1].update(enrollment='重修',usual='',scores=['','',''])
+        c.apply_config_dict(config)
+        self.assertEqual(c.enrollment_scope.get(),'regular')
+        result=preview_statistics(c._output_config())
+        self.assertTrue(result['exportable']);self.assertEqual(result['complete'],1)
+        self.assertEqual(len(c.students),2)
+        c.enrollment_scope.set('all');c.refresh_attainment()
+        self.assertIn('学生 1 人',c.attainment_summary_text.get('1.0','end'))
+
+class HeadlessRoutingTest(unittest.TestCase):
+    def test_combined_model_writes_only_origin_class(self):
+        from types import SimpleNamespace
+        from windows_app import StudentRow
+        from windows_review_ui import ReviewFeatures
+        first=StudentRow('HEAD1','模拟甲','女','80',['1'])
+        second=StudentRow('HEAD2','模拟乙','男','90',['2'],'重修')
+        rows=[dict(id='a',students=[dict(student_id='HEAD1',scores=['1'])]),dict(id='b',students=[dict(student_id='HEAD2',scores=['2'])])]
+        table=object()
+        model=SimpleNamespace(student_table=table,entry_rows=[('a',0,first),('b',0,second)],active_class_id='a',class_rosters=rows,question_scores=[dict(qid='Q1')])
+        ReviewFeatures.update_model_value(model,table,1,'q:Q1','0')
+        self.assertEqual(first.scores,['1']);self.assertEqual(rows[1]['students'][0]['scores'],['0'])
+        self.assertEqual(rows[1]['students'][0]['enrollment'],'重修')
+        ReviewFeatures.update_model_value(model,table,0,'usual','85')
+        self.assertEqual(first.usual,'85');self.assertEqual(second.usual,'90')
 
 if __name__=='__main__':unittest.main()

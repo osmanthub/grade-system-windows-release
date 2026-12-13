@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from openpyxl import load_workbook
+from enrollment_scope import workbook_enrollment, has_retakes, enrollment, select_students
 from class_scope import prepare_config, is_merged, require_complete, add_class_sheet
 
 from generate_course_attainment_report import build_report, compute_goal_results, read_workbook_data
@@ -184,7 +185,8 @@ def run(config_path: Path) -> dict:
     students = config.get("students") or []
     max_students = max(int(config.get("student_count") or len(students) or 1), len(students), 1)
     questions = make_questions(config.get("question_types") or [])
-    require_complete(config, [q.max_score for q in questions])
+    if config.get("score_output_path"):
+        require_complete(config, [q.max_score for q in questions])
     valid_qids = {question.qid for question in questions}
     items = config.get("knowledge_points") or []
     if config.get("report_output_path") or config.get("score_output_path"):
@@ -199,6 +201,13 @@ def run(config_path: Path) -> dict:
         knowledge = make_groups(items, valid_qids, "知识点")
         targets = make_groups(config.get("target_points") or [], valid_qids, "课程目标")
         return course_report.generate(config, questions, invert_groups(knowledge), targets)
+    statistics_config=select_students(dict(config,enrollment_scope="regular"))
+    if not statistics_config['students']:
+        raise ValueError('没有正常修读学生，无法生成课程统计工作簿。可先保存全名单成绩单。')
+    require_complete(statistics_config,[q.max_score for q in questions])
+    if has_retakes(config):
+        students=statistics_config['students']
+        max_students=max(1,len(students))
     knowledge_points = make_groups(items, valid_qids, "知识点")
     target_points = make_groups(config.get("target_points") or [], valid_qids, "课程目标")
 
@@ -227,16 +236,17 @@ def run(config_path: Path) -> dict:
     )
     write_question_labels(created, knowledge_points, target_points)
     write_student_scores(created, students, len(questions))
-    if is_merged(config):
+    if is_merged(config) or has_retakes(config):
         wb=load_workbook(created)
-        add_class_sheet(wb,config,[q.max_score for q in questions])
+        workbook_enrollment(wb,config)
+        add_class_sheet(wb,statistics_config,[q.max_score for q in questions])
         wb.save(created)
         wb.close()
 
     data = read_workbook_data(created)
     results, course_attainment = compute_goal_results(data)
     if not config.get("skip_word_report"):
-        if is_merged(config):
+        if is_merged(config) or has_retakes(config) or config.get("enrollment_scope","all")!="all":
             import course_report
             word_config=dict(config,report_output_path=str(docx_path))
             course_report.generate(word_config,questions,invert_groups(knowledge_points),target_points)

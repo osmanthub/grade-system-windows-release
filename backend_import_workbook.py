@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 
 from openpyxl import load_workbook
+from enrollment_scope import enrollment
 
 from workbook_layout import (
     FIRST_SCORE_DATA_ROW,
@@ -176,6 +177,8 @@ def read_workbook(path: Path) -> dict:
             return [{"name": label, "question_ids": join_range(groups[label])} for label in order]
 
         question_columns = locate_question_score_columns(score_ws, len(questions), score_values)
+        original_order_column=next((cell.column for cell in score_ws[4] if clean(cell.value)=="名单序号"),None)
+        enrollment_column=next((cell.column for cell in score_ws[4] if clean(cell.value)=="修读性质"),None)
         students = []
         for row in range(SCORE_START_ROW, score_ws.max_row + 1):
             student_id = clean(score_values.cell(row, SCORE_STUDENT_ID_COL).value) or clean(score_ws.cell(row, SCORE_STUDENT_ID_COL).value)
@@ -188,7 +191,25 @@ def read_workbook(path: Path) -> dict:
             ]
             if student_id or name or any(score for score in scores):
                 students.append({"student_id": student_id, "name": name, "gender": gender, "usual": usual, "scores": scores})
+                if original_order_column:students[-1]["_original_order"]=int(score_ws.cell(row,original_order_column).value or (row-SCORE_START_ROW+1))
+                if enrollment_column:students[-1]["enrollment"]=enrollment(clean(score_values.cell(row,enrollment_column).value) or clean(score_ws.cell(row,enrollment_column).value))
 
+        if '重修成绩（不计统计）' in wb.sheetnames:
+            if any(s.get('enrollment')=='重修' for s in students):raise ValueError('请在 App 中调整修读性质，正常成绩表的统计范围不能直接改为重修。')
+            retakes=wb['重修成绩（不计统计）']
+            for row in retakes.iter_rows(min_row=3,values_only=True):
+                if not (clean(row[1]) or clean(row[2])):
+                    if any(clean(x) for x in row[3:5]+row[7:]):raise ValueError('重修工作表有无姓名或学号的成绩，请先核对。')
+                    continue
+                if enrollment(clean(row[5]))!='重修':raise ValueError('请在 App 中调整修读性质，重修工作表应保留重修标记。')
+                students.append(dict(student_id=clean(row[1]),name=clean(row[2]),gender=clean(row[3]),usual=clean(row[4]),scores=[clean(x) for x in row[7:7+len(questions)]],enrollment='重修',_original_order=int(row[0] or len(students)+1)))
+            students.sort(key=lambda s:s.get('_original_order',len(students)+1))
+            seen=set()
+            for student in students:
+                sid=student['student_id']
+                if sid and sid in seen:raise ValueError('正常与重修名单之间存在重复学号，请核对后同步。')
+                if sid:seen.add(sid)
+        for student in students:student.pop('_original_order',None)
         return {
             "ok": True,
             "course_name": clean(settings_values["B3"].value) or clean(settings["B3"].value),

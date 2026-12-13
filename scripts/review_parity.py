@@ -45,6 +45,9 @@ def probe(folder,exe=None,merged=False):
         cfg.update(class_scope="all",class_names=names,class_name="合并（模拟甲班、模拟乙班）")
         for i, row in enumerate(cfg["students"]):
             row["class_name"]=names[int(i>=16)]
+            if i in (1,24,53):
+                row["enrollment"]="重修"
+        cfg["enrollment_scope"]="regular"
     request=folder/'config.json'
     def invoke(mode,value):
         if mode == 'import':
@@ -73,13 +76,13 @@ def probe(folder,exe=None,merged=False):
                 assert all(x[k]==y[k] for k in ['name','student_id','gender','usual'])
                 assert list(map(float,x['scores']))==list(map(float,y['scores']))
     stats=invoke('statistics',cfg)
-    assert stats['exportable'] and stats['complete']==60 and len(stats['titles'])==(9 if merged else 8)
+    assert stats['exportable'] and stats['complete']==(57 if merged else 60) and len(stats['titles'])==(10 if merged else 8)
     pdf=base64.b64decode(stats['pdf'])
     (folder/'preview.pdf').write_bytes(pdf)
     out['pdf']=sha(pdf)
     out['summary']={k:stats[k] for k in ('titles','roster','complete','usual','exam','total')}
     out['source']={f.name:sha(f.read_bytes().replace(b'\r\n',b'\n')) for f in map(lambda name:Path(__file__).resolve().parents[1]/name,[
-        'class_scope.py','grade_workbook.py','backend_generate.py','course_report.py','score_sheet.py','workbook_layout.py','statistics_pdf.py','assets/ReviewSans.ttf'])}
+        'class_scope.py','enrollment_scope.py','grade_workbook.py','backend_generate.py','course_report.py','score_sheet.py','workbook_layout.py','statistics_pdf.py','assets/ReviewSans.ttf'])}
     return out
 
 if __name__=='__main__':
@@ -89,4 +92,4 @@ if __name__=='__main__':
         result['combined']=probe(Path(tmp),Path(sys.argv[2]) if len(sys.argv)>2 else None,True)
     Path(sys.argv[1]).write_text(json.dumps(result,sort_keys=True,ensure_ascii=False,indent=2),encoding='utf-8')
     print("60 students / 1260 scores roundtrip OK. 8 PDF pages.",result['pdf'])
-    print("Merged 16 + 44 students. 9 PDF pages.",result["combined"]["pdf"])
+    print("Merged 16 + 44 students, 3 retakes, 57 selected. 10 PDF pages.",result["combined"]["pdf"])

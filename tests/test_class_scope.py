@@ -134,4 +134,126 @@ class ClassScopeTests(unittest.TestCase):
         self.assertEqual([r[7] for r in appendix[2:6]],['甲班','乙班','乙班','乙班'])
 
 
+class CombinedImportTests(unittest.TestCase):
+    def rosters(self):
+        return [
+            dict(id='a',class_name='甲班',report_notes={'reflection':'保留意见'},custom=7,students=[
+                dict(student_id='001',name='测试甲',gender='女',usual='81',scores=['4','6'],memo='保留备注'),
+                dict(student_id='',name='',gender='',usual='',scores=['','']),
+            ]),
+            dict(id='b',class_name='乙班',report_notes={},students=[
+                dict(student_id='002',name='测试乙',gender='男',usual='90',scores=['5','7']),
+            ]),
+        ]
+
+    def plan(self,source,rosters=None,question_ids=None):
+        from class_scope import plan_combined_import
+        return plan_combined_import(source,self.rosters() if rosters is None else rosters,['Q1','Q2'] if question_ids is None else question_ids)
+
+    def test_distribute_by_class_and_preserve_metadata(self):
+        original=self.rosters();before=deepcopy(original)
+        result=self.plan('班级\t学号\t姓名\t性别\t平时成绩\tQ1\tQ2\n甲班\t001\t测试甲\t女\t\t0\t\n乙班\t003\t测试丙\t男\t83\t2\t3',original)
+        self.assertEqual(original,before)
+        self.assertEqual(result['summary'],dict(matched=1,new=1,skipped=0))
+        a,b=result['rosters']
+        self.assertEqual([a['id'],b['id']],['a','b'])
+        self.assertEqual(a['report_notes'],before[0]['report_notes'])
+        self.assertEqual(a['custom'],7)
+        self.assertEqual(a['students'][0]['memo'],'保留备注')
+        self.assertEqual(a['students'][0]['scores'],['0','6'])
+        self.assertEqual(a['students'][0]['usual'],'81')
+        self.assertEqual(b['students'][0],dict(before[1]['students'][0],enrollment='正常'))
+        self.assertEqual(b['students'][1]['student_id'],'003')
+        self.assertTrue(result['preview'][0].startswith('甲班'))
+        self.assertIn('匹配更新',result['preview'][0])
+        self.assertIn('新增',result['preview'][1])
+
+    def test_id_only_score_headers_match_across_classes(self):
+        result=self.plan('学号\tQ2\t平时分\n002\t0\t80\n001\t5.5\t')
+        self.assertEqual(result['summary']['matched'],2)
+        a,b=result['rosters']
+        self.assertEqual(a['students'][0]['scores'],['4','5.5'])
+        self.assertEqual(a['students'][0]['usual'],'81')
+        self.assertEqual(b['students'][0]['scores'],['5','0'])
+        self.assertEqual(b['students'][0]['usual'],'80')
+
+    def test_class_aliases_and_csv_quoted_name(self):
+        for alias in ['教学班','班级名称','班级']:
+            result=self.plan(f'{alias},学号,姓名,性别\n甲班,003,"测试,三",女')
+            self.assertEqual(result['rosters'][0]['students'][1]['name'],'测试,三')
+            self.assertEqual(result['rosters'][0]['students'][1]['scores'],['',''])
+
+    def test_blank_score_row_is_not_reused(self):
+        original=self.rosters()
+        orphan=dict(student_id='',name='',gender='',usual='0',scores=['1',''],memo='待确认身份')
+        original[0]['students'][1]=deepcopy(orphan)
+        result=self.plan('班级\t学号\t姓名\n甲班\t003\t测试丙',original)
+        self.assertEqual(result['rosters'][0]['students'][1],dict(orphan,enrollment='正常'))
+        self.assertEqual(result['rosters'][0]['students'][2]['student_id'],'003')
+        self.assertEqual(len(original[0]['students']),2)
+
+    def test_unusable_or_conflicting_rows_abort_transaction(self):
+        cases=[
+            '班级\t学号\t姓名\n不明班\t003\t测试丙',
+            '班级\t学号\t姓名\n不明班\t\t',
+            '班级\t学号\t姓名\n甲班\t002\t测试乙',
+            '学号\t姓名\n001\t其他姓名',
+            '学号\tQ1\n003\t1',
+            '班级\t姓名\tQ1\n甲班\t测试丙\t1',
+            '班级\t学号\t姓名\tQ1\n甲班\t\t测试丙\t1',
+            '学号\tQ1\n001\t2\n001\t3',
+            '学号\tQ1\n001\t2\n002\t3\n\t4',
+        ]
+        for source in cases:
+            original=self.rosters();before=deepcopy(original)
+            with self.subTest(source=source):
+                with self.assertRaises(ValueError):self.plan(source,original)
+                self.assertEqual(original,before)
+
+    def test_existing_duplicate_ids_and_class_names_rejected(self):
+        original=self.rosters()
+        original[1]['students'][0]['student_id']='００１'
+        with self.assertRaisesRegex(ValueError,'重复'):self.plan('学号\tQ1\n001\t0',original)
+        original=self.rosters();original[1]['class_name']='甲班'
+        with self.assertRaisesRegex(ValueError,'重复'):self.plan('学号\tQ1\n001\t0',original)
+
+    def test_duplicate_or_unknown_question_headers_rejected(self):
+        for source in ['学号\tQ1\tQ1\n001\t2\t3','学号\tQ9\n001\t1','学号\t姓名\t学生姓名\n001\t测试甲\t测试甲']:
+            with self.assertRaises(ValueError):self.plan(source)
+
+    def test_headerless_identity_matches_existing_ids(self):
+        result=self.plan('001\t测试甲\t女\n002\t测试乙\t男')
+        self.assertEqual(result['summary']['matched'],2)
+        self.assertEqual(result['rosters'][0]['students'][0]['scores'],['4','6'])
+        with self.assertRaises(ValueError):self.plan('003\t测试丙\t女')
+
+    def test_preview_limited_and_reserved_rows_skipped(self):
+        source='班级\t学号\t姓名\n甲班\t\t\n'+'\n'.join(f'甲班\t{100+i}\t测试{i}' for i in range(12))
+        result=self.plan(source)
+        self.assertEqual(result['summary'],dict(new=12,matched=0,skipped=1))
+        self.assertEqual(len(result['preview']),8)
+        self.assertTrue(all('甲班' in row for row in result['preview']))
+
+    def test_existing_score_overflow_not_truncated(self):
+        original=self.rosters();original[0]['students'][0]['scores']=['4','6','9']
+        result=self.plan('学号\tQ1\n001\t2',original)
+        self.assertEqual(result['rosters'][0]['students'][0]['scores'],['2','6','9'])
+
+    def test_question_identifiers_resolve_actual_order(self):
+        result=self.plan('学号\tQ3(10)\n001\t8',question_ids=['Q1','Q3'])
+        self.assertEqual(result['rosters'][0]['students'][0]['scores'],['4','8'])
+
+
+    def test_enrollment_columns_preserved_and_defaulted(self):
+        original=self.rosters();original[0]['students'][0]['enrollment']='重修'
+        result=self.plan('班级\t学号\t修读性质\n甲班\t001\t\n乙班\t002\t1\n乙班\t003\t否\n甲班\t004\t',original)
+        a,b=result['rosters']
+        self.assertEqual(a['students'][0]['enrollment'],'重修')
+        self.assertEqual(a['students'][1]['enrollment'],'正常')
+        self.assertEqual(b['students'][0]['enrollment'],'重修')
+        self.assertEqual(b['students'][1]['enrollment'],'正常')
+        self.assertNotIn('enrollment',original[1]['students'][0])
+        self.assertIn('重修',result['preview'][0])
+
+
 if __name__=='__main__':unittest.main()

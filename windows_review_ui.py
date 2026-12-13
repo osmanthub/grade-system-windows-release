@@ -21,6 +21,7 @@ class ReviewFeatures:
         self.active_class_id=self.class_rosters[0]['id']
         self.combined_notes={}
         self.report_scope=tk.StringVar(value='current')
+        self.enrollment_scope=tk.StringVar(value='regular')
         self.scope_label=tk.StringVar(value='当前班')
         self._notes_owner=self.active_class_id
         self._loading_classes=False
@@ -30,6 +31,10 @@ class ReviewFeatures:
         self.selected_sections = {key:tk.BooleanVar(value=True) for key in SECTIONS}
         self.entry_scale = tk.StringVar(value='标准')
         self.entry_only = tk.BooleanVar(value=False)
+        self.entry_scope = tk.StringVar(value='current')
+        self.entry_rows=[]
+        self._table_combined=False
+        self.frozen_class_table=None
         self.entry_location = tk.StringVar(value='点击单元格后双击或按 Enter 开始录入。')
         self.save_status = tk.StringVar(value='自动保存已就绪')
         self.entry_font_size = 11
@@ -118,6 +123,7 @@ class ReviewFeatures:
         self.class_remove_button.configure(state='normal' if len(self.class_rosters)>1 else 'disabled')
 
     def apply_class_settings(self):
+        self.leave_combined_entry()
         name=self.settings_class_name.get().strip()
         try:
             rows=int(self.settings_class_rows.get())
@@ -135,6 +141,7 @@ class ReviewFeatures:
         return self.save_autosaved_draft()
 
     def apply_student_count(self):
+        self.leave_combined_entry()
         self.commit_editors()
         try:rows=max(0,min(10000,int(self.student_count_var.get())))
         except ValueError:rows=len(self.students)
@@ -150,6 +157,11 @@ class ReviewFeatures:
 
     def _score_entry_tab(self,parent):
         frame=ttk.Frame(parent,padding=6)
+        scope=ttk.Frame(frame);scope.pack(fill='x',pady=(0,6))
+        ttk.Label(scope,text='录入范围').pack(side='left',padx=(0,8))
+        ttk.Radiobutton(scope,text='当前班',variable=self.entry_scope,value='current',command=self.entry_scope_changed).pack(side='left')
+        ttk.Radiobutton(scope,text='合班录入',variable=self.entry_scope,value='all',command=self.entry_scope_changed).pack(side='left',padx=(0,12))
+        ttk.Label(scope,text='班级列固定显示；统计与报告范围由顶部单独选择。',foreground='#666666').pack(side='left')
         toolbar=ttk.Frame(frame);toolbar.pack(fill='x',pady=(0,6))
         for title,command in [('批量导入学生信息',self.paste_students_from_clipboard),('新增学生',self.add_student),('删除学生',self.delete_student),('另存学生成绩单',lambda:self.generate_products('score_sheet'))]:
             ttk.Button(toolbar,text=title,command=command).pack(side='left',padx=3)
@@ -169,10 +181,73 @@ class ReviewFeatures:
         self.configure_student_table()
         return frame
 
+    def combined_entry(self):
+        return hasattr(self,'entry_scope') and self.entry_scope.get()=='all'
+
+    def entry_scope_changed(self):
+        # The radio variable changes before the command; live edits have already
+        # used the previous row mapping, so commit against that mapping first.
+        self.commit_editors();self._capture_class_state()
+        self.configure_student_table();self.schedule_autosave()
+
+    def leave_combined_entry(self):
+        if self.combined_entry():
+            self.commit_editors();self.entry_scope.set('current');self.configure_student_table()
+
     def configure_student_table(self):
-        if getattr(self,'student_table',None): self.student_table._destroy_entry(commit=True)
+        if getattr(self,'student_table',None):self.student_table._destroy_entry(commit=True)
+        if getattr(self,'frozen_class_table',None):self.frozen_class_table.destroy();self.frozen_class_table=None
+        self._table_combined=self.combined_entry()
         super().configure_student_table()
-        self.apply_entry_display(commit=False)
+        if self.combined_entry():
+            self.frozen_class_table=ttk.Treeview(self.student_table_container,columns=('class',),show='headings',height=18,style='Scores.Treeview',selectmode='none')
+            self.frozen_class_table.heading('class',text='所属教学班（只读）')
+            self.frozen_class_table.column('class',width=160,minwidth=120,stretch=False)
+            self.frozen_class_table.grid(row=0,column=0,sticky='ns')
+            self.student_table.grid(row=0,column=1,sticky='nsew');self.student_yscroll.grid(row=0,column=2,sticky='ns')
+            self.student_xscroll.grid(row=1,column=1,sticky='ew')
+            self.student_table_container.columnconfigure(0,weight=0);self.student_table_container.columnconfigure(1,weight=1)
+            self.student_table.configure(yscrollcommand=self.sync_entry_scroll)
+            self.student_yscroll.configure(command=self.student_table.yview)
+            self.frozen_class_table.bind('<MouseWheel>',lambda e:self.student_table.yview_scroll(-int(e.delta/120),'units'))
+            self.frozen_class_table.bind('<Button-1>',lambda e:'break')
+        else:
+            self.student_table_container.columnconfigure(0,weight=1);self.student_table_container.columnconfigure(1,weight=0)
+        self.reload_student_table();self.apply_entry_display(commit=False)
+
+    def sync_entry_scroll(self,first,last):
+        self.student_yscroll.set(first,last)
+        if self.frozen_class_table:self.frozen_class_table.yview_moveto(first)
+
+    def reload_student_table(self):
+        if not getattr(self,'student_table',None):return
+        self.entry_rows=[]
+        if self.combined_entry():
+            for roster in self.class_rosters:
+                students=self.students if roster['id']==self.active_class_id else self._students_from_rows(roster['students'])
+                self.entry_rows.extend((roster['id'],index,student) for index,student in enumerate(students))
+        else:self.entry_rows=[(self.active_class_id,i,student) for i,student in enumerate(self.students)]
+        for item in self.student_table.get_children():self.student_table.delete(item)
+        frozen=getattr(self,'frozen_class_table',None)
+        if frozen:
+            for item in frozen.get_children():frozen.delete(item)
+        names={r['id']:r['class_name'] for r in self.class_rosters}
+        for row,(class_id,index,student) in enumerate(self.entry_rows):
+            self.student_table.insert('','end',iid=str(row),values=self.student_values(row,student))
+            if frozen:frozen.insert('','end',iid=str(row),values=(names[class_id],))
+
+    def update_model_value(self,tree,row,column,value):
+        if tree is getattr(self,'student_table',None) and self.entry_rows and 0<=row<len(self.entry_rows):
+            class_id,index,student=self.entry_rows[row]
+            if column in ('student_id','name','gender','usual','enrollment'):setattr(student,column,value if column!='enrollment' or value in ('正常','重修') else '正常')
+            elif column.startswith('q:'):
+                question=next((i for i,q in enumerate(self.question_scores) if q['qid']==column[2:]),None)
+                if question is not None and question<len(student.scores):student.scores[question]=value
+            if class_id!=self.active_class_id:
+                roster=next(r for r in self.class_rosters if r['id']==class_id)
+                roster['students'][index]=dict(student_id=student.student_id,name=student.name,gender=student.gender,usual=student.usual,scores=list(student.scores),enrollment=student.enrollment)
+            return
+        super().update_model_value(tree,row,column,value)
 
     def apply_entry_display(self,commit=True):
         if commit: self.commit_editors()
@@ -181,6 +256,7 @@ class ReviewFeatures:
         ttk.Style(self).configure('Scores.Treeview',rowheight=height,font=('Microsoft YaHei UI',font))
         tree=self.student_table
         columns=list(tree['columns'])
+        if 'enrollment' in columns:columns.remove('enrollment');columns.insert(4,'enrollment')
         tree['displaycolumns']=[c for c in columns if not self.entry_only.get() or c=='index' or c in tree.editable_columns]
         for i,q in enumerate(self.question_scores):
             col='q:'+q['qid'];tree.column(col,width=width,minwidth=60)
@@ -190,10 +266,11 @@ class ReviewFeatures:
     def entry_focus(self,tree,item,column):
         if tree is not self.student_table:return
         row=int(item)
-        if row>=len(self.students):return
-        s=self.students[row]
+        if row>=len(self.entry_rows):return
+        class_id,index,s=self.entry_rows[row]
+        name=next(r['class_name'] for r in self.class_rosters if r['id']==class_id)
         title=tree.heading(column,'text')
-        self.entry_location.set(f'第 {row+1} 行　{s.student_id}　{s.name}　{title}')
+        self.entry_location.set(f'{name}　第 {index+1} 行　{s.student_id}　{s.name}　{title}')
 
     def live_table_edit(self,tree):
         if tree is not self.student_table or tree._entry is None:return
@@ -219,7 +296,7 @@ class ReviewFeatures:
         try:
             if float(self.usual_weight_var.get())>0 and not (0<=float(student.usual)<=100):values[6]=''
         except ValueError:values[6]=''
-        for i,typ in enumerate(self.question_types,7):
+        for i,typ in enumerate(self.question_types,8):
             indices=[j for j,q in enumerate(self.question_scores) if q['type_name']==typ.name]
             try:
                 if any(not math.isfinite(float(student.scores[j])) or not 0<=float(student.scores[j])<=self.question_scores[j]['max_score'] for j in indices):values[i]=''
@@ -228,6 +305,11 @@ class ReviewFeatures:
 
     def _statistics_tab(self,parent):
         frame=ttk.Frame(parent,padding=8);self.statistics_frame=frame
+        filterbar=ttk.Frame(frame,padding=(0,3,0,5));filterbar.pack(side='top',fill='x')
+        ttk.Label(filterbar,text='统计学生范围').pack(side='left',padx=(0,8))
+        for title,value in [('含重修','all'),('不含重修','regular'),('仅重修','retake')]:
+            ttk.Radiobutton(filterbar,text=title,variable=self.enrollment_scope,value=value,command=self.enrollment_scope_changed).pack(side='left',padx=(0,8))
+        ttk.Label(filterbar,text='成绩单与完整 Excel 始终保留全名单。',foreground='#666666').pack(side='left',padx=12)
         ttk.Label(frame,textvariable=self.scope_label,font=('Microsoft YaHei UI',11,'bold')).pack(side='top',fill='x',pady=(0,5))
         side=ttk.Frame(frame,width=260,padding=10);side.pack(side='left',fill='y');side.pack_propagate(False)
         ttk.Label(side,text='统计项目',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,12))
@@ -260,6 +342,7 @@ class ReviewFeatures:
 
     def tab_changed(self,event=None):
         self.commit_editors()
+        if self.notebook.index(self.notebook.select()) in (0,1):self.leave_combined_entry()
         if self.notebook.index(self.notebook.select())==3:self.refresh_statistics()
         else:self.statistics_data=b''
         if self.notebook.index(self.notebook.select())==4:self.refresh_attainment()
@@ -327,7 +410,7 @@ class ReviewFeatures:
 
     def _attainment_tab(self,parent):
         outer,content=self._scrollable_tab(parent)
-        self._heading(content,'课程目标达成度分析','平时成绩和期末题组得分按权重综合计算。教师意见随科目保存。')
+        self._heading(content,'课程目标达成度分析','平时成绩和期末题组得分按权重综合计算。达成度报告固定不含重修学生；成绩单仍保留全名单。')
         ttk.Label(content,textvariable=self.scope_label,font=('Microsoft YaHei UI',11,'bold')).pack(fill='x',pady=6)
         self._button_row(content,[('另存 Word 达成度报告',lambda:self.generate_products('docx'))])
         self.attainment_summary_text=tk.Text(content,height=13,wrap='word',font=('Microsoft YaHei UI',11));self.attainment_summary_text.pack(fill='x',pady=8)
@@ -340,7 +423,7 @@ class ReviewFeatures:
         if not hasattr(self,'attainment_summary_text'):return
         try:
             from course_report import analyze
-            config=self._output_config();questions=make_questions(config['question_types']);ids={q.qid for q in questions}
+            config=self._output_config();config['enrollment_scope']='regular';questions=make_questions(config['question_types']);ids={q.qid for q in questions}
             groups=make_groups(config['target_points'],ids,'课程目标')
             knowledge=make_groups(config['knowledge_points'],ids,'知识点')
             report=analyze(config,questions,invert_groups(knowledge),groups)
@@ -364,6 +447,7 @@ class ReviewFeatures:
         config['statistics_sections']=[k for k,v in self.selected_sections.items() if v.get()]
         config['score_entry_scale']={'紧凑':'compact','标准':'standard','放大':'enlarged'}[self.entry_scale.get()]
         config['entry_only']=self.entry_only.get()
+        config['entry_scope']=self.entry_scope.get()
         self._capture_class_state()
         active=self._active_class()
         config['report_info'].update({k:active['report_notes'].get(k,'') for k in self.report_editors})
@@ -371,6 +455,7 @@ class ReviewFeatures:
         config['active_class_id']=self.active_class_id
         config['combined_notes']=copy.deepcopy(self.combined_notes)
         config['report_scope']=self.report_scope.get()
+        config['enrollment_scope']=self.enrollment_scope.get()
         return config
 
     def apply_config_dict(self,config,autosave_after_apply=True):
@@ -402,11 +487,13 @@ class ReviewFeatures:
             self.class_rosters=rosters;self.active_class_id=active_id
             self.combined_notes={k:str((config.get('combined_notes') or {}).get(k,'')) for k in self.report_editors}
             self.report_scope.set('all' if len(rosters)>1 and config.get('report_scope')=='all' else 'current')
+            self.enrollment_scope.set(config.get('enrollment_scope') if config.get('enrollment_scope') in ('all','regular','retake') else 'regular')
             self._notes_owner=active_id
             for key,var in [('course_name',self.course_var),('class_name',self.class_var),('term',self.term_var)]:var.set(str(incoming.get(key) or ''))
             self.question_types=[];self.students=[]
             self.entry_scale.set({'compact':'紧凑','standard':'标准','enlarged':'放大'}.get(config.get('score_entry_scale'),'标准'))
             self.entry_only.set(bool(config.get('entry_only',False)))
+            self.entry_scope.set('all' if len(rosters)>1 and config.get('entry_scope')=='all' else 'current')
             for k,v in self.selected_sections.items():v.set(k in config.get('statistics_sections',SECTIONS))
             info=config.get('report_info') or {}
             for k,v in self.review_fields.items():v.set(str(info.get(k,'0.650' if k=='threshold' else '')))
@@ -465,6 +552,7 @@ class ReviewFeatures:
         self.commit_editors()
         try:
             config=self._output_config();config['skip_word_report']=True
+            if focus=='docx':config['enrollment_scope']='regular'
             if focus in ('score_sheet','docx'):
                 extension='.xlsx' if focus=='score_sheet' else '.docx'
                 prefix=safe_filename(config['course_name']+'_'+config['class_name'])
@@ -487,16 +575,41 @@ class ReviewFeatures:
         except tk.TclError:return
 
     def review_student_import(self,text):
+        if self.combined_entry():return self.review_combined_import(text)
         try:
             result=run_payload({'text':text,'existing_students':self._build_config(True)['students'],'question_ids':[q['qid'] for q in self.question_scores]})
             counts=result['summary'];preview='\n'.join(str(x) for x in result['preview'][:12])
             if not messagebox.askokcancel('核对学生导入',f"匹配更新 {counts['matched']} 人，新增 {counts['new']} 人，跳过 {counts['skipped']} 行。\n\n{preview}\n\n仅导入名单时，保留已有成绩。确认导入？"):return
             self.backup_course('导入前')
-            self.students=[StudentRow(x['student_id'],x['name'],x['gender'],x['usual'],x['scores']) for x in result['students']]
+            self.students=[StudentRow(x['student_id'],x['name'],x['gender'],x['usual'],x['scores'],x.get('enrollment') or '正常') for x in result['students']]
             self.student_count_var.set(str(len(self.students)));self.reload_student_table();self.recalculate_and_reload();self.schedule_autosave()
         except Exception as exc:messagebox.showerror('学生信息未导入',str(exc))
 
+    def require_single_entry(self,action):
+        if not self.combined_entry():return False
+        messagebox.showinfo('请切换到当前班录入',action+'需要分班操作。请先选择“当前班”，再在顶部选择对应教学班。');return True
+
+    def import_from_excel(self):
+        if not self.require_single_entry('Excel 成绩同步'):super().import_from_excel()
+
+    def review_combined_import(self,text):
+        from class_scope import plan_combined_import
+        self.commit_editors();self._capture_class_state()
+        try:
+            result=plan_combined_import(text,copy.deepcopy(self.class_rosters),[q['qid'] for q in self.question_scores])
+            count=result['summary']
+            notice=f"匹配更新 {count['matched']} 人，新增 {count['new']} 人，跳过 {count['skipped']} 行。\n\n"+'\n'.join(result['preview'])+'\n\n请核对所属教学班，确认后应用。'
+            if not messagebox.askokcancel('核对合班导入',notice):return
+            self.backup_course('合班导入前')
+            self.class_rosters=copy.deepcopy(result['rosters'])
+            self.students=self._students_from_rows(self._active_class()['students'])
+            self.student_count_var.set(str(len(self.students)))
+            self.reload_student_table();self.recalculate_and_reload();self.save_autosaved_draft()
+        except Exception as exc:messagebox.showerror('合班信息未导入',str(exc))
+
     def handle_pasted_block(self,tree,start_row,start_column,value):
+        if tree is self.student_table and self._table_combined:
+            self.after_idle(lambda:self.review_combined_import(value));return True
         if tree is self.student_table and start_column in ('student_id','name','gender'):
             self.after_idle(lambda:self.review_student_import(value));return True
         if tree is self.question_type_table:
@@ -510,6 +623,13 @@ class ReviewFeatures:
         path.write_text(json.dumps(self._build_config(True),ensure_ascii=False,indent=2),encoding='utf-8')
 
     def on_table_edit(self,tree,item,column,value):
+        if tree is self.student_table and self._table_combined:
+            if any(ch in value for ch in '\t\r\n'):
+                self.handle_pasted_block(tree,int(item),column,value);return
+            self.update_model_value(tree,int(item),column,value)
+            row=int(item)
+            if 0<=row<len(self.entry_rows):tree.item(item,values=self.student_values(row,self.entry_rows[row][2]))
+            self.recalculate_and_reload();self.schedule_autosave();return
         if tree is self.question_type_table:
             row=int(item);types=copy.deepcopy(self.question_types)
             try:
@@ -525,6 +645,7 @@ class ReviewFeatures:
         super().on_table_edit(tree,item,column,value)
 
     def change_types(self,types,mapping):
+        self.leave_combined_entry()
         names=[t.name for t in types]
         if any(not n.strip() for n in names) or len(set(names))!=len(names):raise ValueError('题型名称不能为空或重复。')
         for t in types:parse_points(t.points,t.count)
@@ -561,10 +682,13 @@ class ReviewFeatures:
         self.change_types(types,{j:i for j,i in enumerate(i for i in range(len(self.question_types)) if i!=index)})
 
     def add_student(self):
+        if self.require_single_entry('新增学生'):return
         self.commit_editors();super().add_student()
     def delete_student(self):
+        if self.require_single_entry('删除学生'):return
         self.commit_editors();super().delete_student();self.student_count_var.set(str(len(self.students)))
     def apply_imported_workbook(self,data):
+        if self.combined_entry():raise ValueError('Excel 同步请先切换到当前班录入，并选择对应教学班。')
         if data.get('class_scope')=='all' or data.get('class_names'):
             raise ValueError('合并工作簿不能同步到单个教学班。请使用该班的独立工作簿。')
         self.commit_editors();self._capture_class_state()
@@ -732,7 +856,7 @@ class ReviewFeatures:
     def _students_from_rows(self,rows):
         def text(value):return '' if value is None else str(value)
         return [StudentRow(text(r.get('student_id')),text(r.get('name')),text(r.get('gender')),
-            text(r.get('usual')),[text(v) for v in r.get('scores',[])]) for r in rows]
+            text(r.get('usual')),[text(v) for v in r.get('scores',[])],text(r.get('enrollment') or '正常')) for r in rows]
 
     def _stash_report_notes(self):
         if self._loading_classes:return
@@ -746,7 +870,7 @@ class ReviewFeatures:
         if self._loading_classes:return
         active=self._active_class()
         active['class_name']=self.class_var.get().strip()
-        active['students']=[dict(student_id=s.student_id,name=s.name,gender=s.gender,usual=s.usual,scores=list(s.scores)) for s in self.students]
+        active['students']=[dict(student_id=s.student_id,name=s.name,gender=s.gender,usual=s.usual,scores=list(s.scores),enrollment=s.enrollment) for s in self.students]
         self._stash_report_notes()
 
     def _load_report_notes(self):
@@ -764,7 +888,7 @@ class ReviewFeatures:
         ttk.Radiobutton(frame,text='当前班',value='current',variable=self.report_scope,command=self.report_scope_changed).pack(side='left')
         self.merge_radio=ttk.Radiobutton(frame,text='全部合并',value='all',variable=self.report_scope,command=self.report_scope_changed)
         self.merge_radio.pack(side='left')
-        ttk.Label(frame,text='录入和 Excel 同步只作用于当前班',foreground='#666666').pack(side='right')
+        ttk.Label(frame,text='录入班级与输出范围独立',foreground='#666666').pack(side='right')
         self._sync_class_controls()
 
     def _sync_class_controls(self):
@@ -781,6 +905,7 @@ class ReviewFeatures:
         if 0<=index<len(self.class_rosters):self.switch_teaching_class(self.class_rosters[index]['id'])
 
     def switch_teaching_class(self,class_id):
+        self.leave_combined_entry()
         if class_id==self.active_class_id:return
         if not any(r['id']==class_id for r in self.class_rosters):raise ValueError('未找到该教学班。')
         self.commit_editors();self._capture_class_state()
@@ -800,6 +925,7 @@ class ReviewFeatures:
         self._sync_class_controls();self.recalculate_and_reload();self.update_course_archive_text();self.save_autosaved_draft()
 
     def add_teaching_class(self,name=None):
+        self.leave_combined_entry()
         self.commit_editors();self._capture_class_state()
         if not self.class_var.get().strip():
             messagebox.showinfo('请先填写当前教学班名称','请在基本设置中填写当前教学班名称，再新增教学班。');return
@@ -819,6 +945,7 @@ class ReviewFeatures:
             self.class_rosters.pop();self._sync_class_controls()
 
     def remove_teaching_class(self):
+        self.leave_combined_entry()
         if len(self.class_rosters)<2:
             messagebox.showinfo('移除教学班','每个科目至少保留一个教学班。');return
         self.commit_editors();self._capture_class_state()
@@ -837,6 +964,9 @@ class ReviewFeatures:
         except Exception as exc:
             self.apply_config_dict(backup,autosave_after_apply=False)
             messagebox.showerror('教学班未移除',str(exc))
+
+    def enrollment_scope_changed(self):
+        self.commit_editors();self.statistics_data=b'';self.recalculate_and_reload();self.schedule_autosave()
 
     def report_scope_changed(self):
         self.commit_editors();self._capture_class_state()

@@ -30,6 +30,11 @@ jobs:
         run: python -m unittest discover -s tests -p test_statistics_pdf.py -v
       - name: Test multiple teaching classes
         run: python -m unittest discover -s tests -p test_class_scope.py -v
+      - name: Test enrollment and class roster imports
+        run: |
+          python -m unittest discover -s tests -p test_enrollment_scope.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p test_student_import_plan.py -v
       - name: Test Windows UI with temporary data
         timeout-minutes: 3
         run: python -m unittest discover -s tests -p test_windows_review_ui.py -v

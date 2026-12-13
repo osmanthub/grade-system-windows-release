@@ -129,7 +129,7 @@ class StatisticsPDFTests(unittest.TestCase):
     def test_single_and_identical_scores(self):
         for rows in [1,2]:
             config=sample()
-            config["students"]=[deepcopy(config["students"][0]) for _ in range(rows)]
+            config["students"]=[dict(deepcopy(config["students"][0]),student_id=f"TEST{i}") for i in range(rows)]
             value=preview_statistics(config)
             self.assertTrue(value["pdf"])
             self.assertEqual(value["exam"],"25.00 分")

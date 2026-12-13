@@ -200,6 +200,7 @@ struct StudentRow {
     var gender: String
     var usual: String
     var scores: [String]
+    var enrollment: String = "正常"
 }
 
 struct GradeChartBar {
@@ -954,7 +955,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         scopeControl.controlSize = .small
         scopeControl.target = self
         scopeControl.action = #selector(selectReportScope)
-        scopeControl.toolTip = "成绩单、Excel、统计 PDF 及达成度 Word 使用此范围。录入和名单导入始终只影响当前班。"
+        scopeControl.toolTip = "统计与输出范围独立于录入方式。成绩单保留重修生，达成度排除重修生。"
         let row = NSStackView(views: [NSTextField(labelWithString: "录入班级"), classPopup,
                                     NSTextField(labelWithString: "统计与输出"), scopeControl])
         row.alignment = .centerY
@@ -972,11 +973,13 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             classPopup.lastItem?.representedObject = group.id
             if group.id == activeClassID { classPopup.selectItem(at: i) }
         }
+        refreshEntryMode()
         refreshClassTable(all)
         scopeControl.selectedSegment = combined ? 1 : 0
         scopeControl.setEnabled(all.count > 1, forSegment: 1)
     }
-    func setClassView(_ group: TeachingClass, merge: Bool) {
+    func setClassView(_ group: TeachingClass, merge: Bool, preserveEntry: Bool = false) {
+        if !preserveEntry {resetToCurrentEntry()}
         isRestoringAutosave = true
         activeClassID = group.id
         combined = merge && classRosters.count > 1
@@ -1013,14 +1016,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         return true
     }
     @objc func selectTeachingClass() {
-        guard let id = classPopup.selectedItem?.representedObject as? String, id != activeClassID else { syncClassControls(); return }
+        guard let id = classPopup.selectedItem?.representedObject as? String, id != activeClassID || mergedEntry else { syncClassControls(); return }
         guard prepareClassChange(), let group = classRosters.first(where: { $0.id == id }) else { return }
         setClassView(group, merge: false)
     }
     @objc func selectReportScope() {
         let merge = scopeControl.selectedSegment == 1
         guard prepareClassChange(), let group = classRosters.first(where: { $0.id == activeClassID }) else { return }
-        setClassView(group, merge: merge)
+        setClassView(group, merge: merge, preserveEntry:true)
     }
     @objc func addTeachingClass() {
         guard prepareClassChange() else { return }
@@ -1081,7 +1084,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
     func groupRows(_ rows: [StudentRow], label: String? = nil) -> [[String: Any]] {
         rows.map { s in
-            var value: [String: Any] = ["student_id":s.studentId,"name":s.name,"gender":s.gender,"usual":s.usual,"scores":s.scores]
+            var value: [String: Any] = ["student_id":s.studentId,"name":s.name,"gender":s.gender,"usual":s.usual,"scores":s.scores,"enrollment":s.enrollment]
             if let label { value["class_name"] = label }
             return value
         }
@@ -1093,6 +1096,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         config["class_rosters"] = all.map { group -> [String: Any] in
             ["id":group.id,"class_name":group.name,"students":groupRows(group.rows),"report_notes":group.notes]
         }
+        config["entry_scope"] = mergedEntry ? "all" : "current"
         config["active_class_id"] = activeClassID
         if combined, let current = all.first(where: { $0.id == activeClassID }) {
             var info = reportInfo()
@@ -1129,6 +1133,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
     func restoreClasses(_ config: [String: Any]) {
         combined = false
+        entryCombined = config["entry_scope"] as? String == "all"
+        let savedScope = config["enrollment_scope"] as? String ?? "regular"
+        enrollmentScope = ["regular","all","retake"].contains(savedScope) ? savedScope : "regular"
         classRosters = []
         activeClassID = UUID().uuidString
         combinedNotes = [:]
@@ -1149,10 +1156,122 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         }
         syncClassControls()
     }
-    func reportStudents() -> [StudentRow] {
-        if !combined { return validStudents() }
-        return liveClasses.flatMap(\.rows).filter { !$0.studentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var entryCombined = false
+    let entryMode = NSSegmentedControl(labels:["分班录入","合班录入"], trackingMode:.selectOne,target:nil,action:nil)
+    let enrollmentFilter = NSPopUpButton()
+    var enrollmentScope = "regular"
+    var mergedEntry: Bool {entryCombined && classRosters.count > 1}
+    var entryRowCount: Int {
+        if !mergedEntry {return students.count}
+        return classRosters.reduce(0){$0+($1.id == activeClassID ? students.count : $1.rows.count)}
     }
+    // The table only changes the order in which rows are displayed. Each mark is written to its original class.
+    func entryLocation(_ row:Int) -> (group:Int?,index:Int)? {
+        guard row>=0 else {return nil}
+        guard mergedEntry else {return students.indices.contains(row) ? (nil,row) : nil}
+        var offset = row
+        for i in classRosters.indices {
+            let current = classRosters[i].id == activeClassID
+            let count = current ? students.count : classRosters[i].rows.count
+            if offset<count {return (current ? nil : i,offset)}
+            offset -= count
+        }
+        return nil
+    }
+    func entryStudent(_ row:Int) -> StudentRow? {
+        guard let loc = entryLocation(row) else {return nil}
+        if let i=loc.group {return classRosters[i].rows[loc.index]}
+        return students[loc.index]
+    }
+    func entryClass(_ row:Int) -> String {
+        if let i=entryLocation(row)?.group {return classRosters[i].name}
+        return teachingClassName
+    }
+    @discardableResult func setEntryValue(_ value:String,row:Int,column:String) -> Bool {
+        guard let loc = entryLocation(row), var s = entryStudent(row) else {return false}
+        switch column {
+        case "studentId": s.studentId=value
+        case "name": s.name=value
+        case "gender": s.gender=value
+        case "usual": s.usual=value
+        case "enrollment": s.enrollment=value
+        default:
+            guard column.hasPrefix("q:"),let j = questionScores.firstIndex(where: { $0.qid == String(column.dropFirst(2)) }),
+                  s.scores.indices.contains(j) else {return false}
+            s.scores[j]=value
+        }
+        if let i=loc.group {classRosters[i].rows[loc.index]=s}
+        else {students[loc.index]=s}
+        return true
+    }
+    func refreshEntryMode() {
+        entryMode.isHidden = classRosters.count<2
+        entryMode.selectedSegment = mergedEntry ? 1 : 0
+        enrollmentFilter.selectItem(at:["regular","all","retake"].firstIndex(of:enrollmentScope) ?? 0)
+    }
+    @objc func chooseEntryMode() {
+        let request = entryMode.selectedSegment==1 && classRosters.count>1
+        guard prepareClassChange() else {refreshEntryMode();return}
+        entryCombined=request
+        configureStudentTable()
+        recalculateAndReload()
+        if entryRowCount>0 {studentTable.scrollRowToVisible(0)}
+        studentTable.scrollColumnToVisible(0)
+        saveAutosavedDraft()
+    }
+    @objc func chooseEnrollment(_ sender:NSPopUpButton) {
+        let value = sender.indexOfSelectedItem==1 ? "重修" : "正常"
+        let row=sender.tag
+        guard window?.makeFirstResponder(nil) != false,
+              setEntryValue(value,row:row,column:"enrollment") else {return}
+        recalculateAndReload()
+        saveAutosavedDraft()
+    }
+    @objc func chooseEnrollmentFilter() {
+        let i = enrollmentFilter.indexOfSelectedItem
+        guard (0..<3).contains(i) else {return}
+        enrollmentScope = ["regular","all","retake"][i]
+        recalculateAndReload()
+        saveAutosavedDraft()
+    }
+    func resetToCurrentEntry() {
+        guard entryCombined else {return}
+        entryCombined=false
+        configureStudentTable()
+        refreshEntryMode()
+    }
+    func allReportStudents() -> [StudentRow] {
+        if !combined {return validStudents()}
+        return liveClasses.flatMap(\.rows).filter { !$0.studentId.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !$0.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+    }
+    func statisticsStudents() -> [StudentRow] {
+        allReportStudents().filter { enrollmentScope=="all" || ($0.enrollment=="重修") == (enrollmentScope=="retake") }
+    }
+    func reportStudents() -> [StudentRow] {
+        allReportStudents().filter {$0.enrollment != "重修"}
+    }
+    func applyCombinedPlan(_ plan:[String:Any]) throws {
+        guard mergedEntry, let incoming = plan["rosters"] as? [[String:Any]],
+              incoming.count==classRosters.count else {throw generationError("教学班范围已变动，请重新预览。")}
+        var updated=liveClasses
+        for i in updated.indices {
+            guard incoming[i]["id"] as? String==updated[i].id, let rows=incoming[i]["students"] as? [[String:Any]],
+                rows.allSatisfy({ ($0["scores"] as? [String])?.count==questionScores.count }) else {
+                throw generationError("导入数据与本课程的教学班或试题不匹配。")
+            }
+            updated[i].rows=decodeStudents(rows)
+        }
+        guard let current=updated.first(where:{$0.id==activeClassID}),prepareClassChange() else {return}
+        let directory=subjectDraftDirectory().appendingPathComponent("导入前备份",isDirectory:true)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        try FileManager.default.copyItem(at:autosaveDraftURL(),to:directory.appendingPathComponent("合班导入前_\(UUID().uuidString).json"))
+        classRosters=updated
+        students=current.rows
+        studentCountField.stringValue=String(students.count)
+        recalculateAndReload()
+        saveAutosavedDraft()
+    }
+
     func outputConfig(includeBlankStudents: Bool) -> [String:Any] {
         var config = buildConfig(includeBlankStudents: includeBlankStudents)
         guard combined else { return config }
@@ -1518,7 +1637,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     @objc func selectSettingsClass() {
         let row = settingsClassTable.clickedRow >= 0 ? settingsClassTable.clickedRow : settingsClassTable.selectedRow
         guard settingsClassRows.indices.contains(row), let id = settingsClassRows[row]["id"] else {return}
-        guard id != activeClassID else { syncClassControls(); return }
+        guard id != activeClassID || mergedEntry else { syncClassControls(); return }
         guard prepareClassChange(), let group = classRosters.first(where: {$0.id == id}) else {return}
         setClassView(group, merge:false)
     }
@@ -1533,9 +1652,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             return
         }
         guard prepareClassChange() else { return }
-        if combined, let group = classRosters.first(where: {$0.id == activeClassID}) {
-            setClassView(group,merge:false)
-        }
+        if tabs.selectedTabViewItem === tabs.tabViewItems.first {resetToCurrentEntry()}
         tabs.selectTabViewItem(at:2)
     }
     func setupCard(_ title:String, width:CGFloat) -> NSStackView {
@@ -1612,7 +1729,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         right.addArrangedSubview(list)
         classProgress.font = .systemFont(ofSize:12,weight:.medium)
         right.addArrangedSubview(classProgress)
-        right.addArrangedSubview(helperText("设置一次试卷后，按班导入或粘贴名单。录分只改当前班。统计和导出时，在窗口上方选“当前班”或“全部合并”。",width:570))
+        right.addArrangedSubview(helperText("在“成绩录入”选分班或合班。合班导入请带班级、学号和姓名。统计与导出另选范围，达成度不含重修。",width:570))
         let columns = NSStackView(views:[left,right])
         columns.alignment = .top
         columns.spacing = 14
@@ -1749,8 +1866,12 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         entryOnlyButton.target = self
         entryOnlyButton.action = #selector(toggleEntryColumns)
         entryOnlyButton.toolTip = "收起期末、总评和题型总分列，保留序号、学生信息、平时成绩和每道题得分。"
+        entryMode.controlSize = .small
+        entryMode.target = self
+        entryMode.action = #selector(chooseEntryMode)
+        entryMode.toolTip = "合班录入可连续修改各班学生。带班级列和学号的名单自动分班，已有学生可按学号匹配。"
         let tools = NSStackView(views: [
-            actionButton("批量导入学生信息", action: #selector(importStudentsFromClipboard), primary: true, tooltip: "从 Excel 复制学号、姓名、性别后，先预览再导入。"),
+            entryMode,actionButton("批量导入学生信息", action: #selector(importStudentsFromClipboard), primary: true, tooltip: "从 Excel 复制学号、姓名、性别后，先预览再导入。"),
             actionButton("新增学生", action: #selector(addStudent)),
             actionButton("删除学生", action: #selector(deleteStudent)),
             actionButton("重新计算", action: #selector(recalculateAndReload)),
@@ -1796,19 +1917,18 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     func applyEntryColumns() {
         for column in studentTable.tableColumns {
             let key = column.identifier.rawValue
-            column.isHidden = entryOnlyButton.state == .on && key != "index" && !isEditableStudentColumn(key)
+            column.isHidden = entryOnlyButton.state == .on && !["index","className","enrollment"].contains(key) && !isEditableStudentColumn(key)
         }
     }
 
     func updateEntryPosition(row: Int, column: Int) {
-        guard students.indices.contains(row), studentTable.tableColumns.indices.contains(column) else { return }
-        let student = students[row]
+        guard let student=entryStudent(row), studentTable.tableColumns.indices.contains(column) else { return }
         let col = studentTable.tableColumns[column]
         var label = col.title
         if let question = questionScores.first(where: { "q:\($0.qid)" == col.identifier.rawValue }) {
             label = "\(question.typeName)   \(question.qid)   满分 \(QuestionPoints.label(question.maxScore)) 分"
         }
-        entryPosition.stringValue = ["第 \(row+1) 行", student.studentId, student.name, label]
+        entryPosition.stringValue = [mergedEntry ? entryClass(row) : "", "第 \(row+1) 行", student.studentId, student.name, student.enrollment=="重修" ? "重修" : "", label]
             .filter { !$0.isEmpty }.joined(separator: "　·　")
     }
 
@@ -1832,6 +1952,12 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             statisticsSectionCheckboxes[section] = check
             side.addArrangedSubview(check)
         }
+        side.addArrangedSubview(headingLabel("统计 PDF 范围",size:12))
+        enrollmentFilter.controlSize = .small
+        enrollmentFilter.addItems(withTitles:["不含重修","含重修","仅重修"])
+        enrollmentFilter.target=self
+        enrollmentFilter.action = #selector(chooseEnrollmentFilter)
+        side.addArrangedSubview(enrollmentFilter)
         side.addArrangedSubview(NSView())
         for label in [statisticsCount, statisticsMeans, statisticsStatus] {
             label.font = .systemFont(ofSize: label === statisticsStatus ? 12 : 13, weight: label === statisticsCount ? .medium : .regular)
@@ -1962,7 +2088,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         statisticsEmptyMessage.isHidden = false
         defer { updateStatisticsPageControls() }
 
-        let roster = reportStudents()
+        let roster = statisticsStudents()
         let complete = roster.filter(hasCompleteExam)
         #if !REVIEW_BUILD && !MULTICLASS
         let missing = roster.count - complete.count
@@ -1973,7 +2099,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         statisticsStatus.textColor = .secondaryLabelColor
         do {
             guard !roster.isEmpty else {
-                statisticsEmptyMessage.stringValue = "请先到“成绩录入”填写学号或姓名，再录入各题得分。"
+                statisticsEmptyMessage.stringValue = allReportStudents().isEmpty ? "请先到“成绩录入”填写学号或姓名，再录入各题得分。" : "当前统计范围没有符合条件的学生，请核对修读性质和统计范围。"
                 return
             }
             try validateReportInfo(requireThreshold: false)
@@ -2114,8 +2240,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         studentTable.delegate = nil
         applyTableAppearance(studentTable)
         for column in studentTable.tableColumns { studentTable.removeTableColumn(column) }
-        let fixed: [(String, String, CGFloat)] = [
-            ("index", "序号", 58),
+        var fixed: [(String, String, CGFloat)] = [
+            ("index", "序号", 54),
             ("studentId", "学号", 110),
             ("name", "姓名", 110),
             ("gender", "性别", 70),
@@ -2123,6 +2249,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             ("final", "期末成绩", 100),
             ("total", "总评成绩", 100)
         ]
+        fixed.insert(("enrollment","修读性质",90),at:4)
+        if mergedEntry {fixed.insert(("className","教学班",138),at:1)}
         for item in fixed {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(item.0))
             col.title = item.1
@@ -2206,7 +2334,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         }
         configureStudentTable()
         studentTable.reloadData()
-        if students.indices.contains(row) {
+        if entryLocation(row) != nil {
             studentTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             studentTable.scrollRowToVisible(row)
         }
@@ -2251,7 +2379,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         if tableView === questionTypeTable { return questionTypes.count }
         if tableView === knowledgeTable { return knowledgeItems.count }
         if tableView === targetTable { return targetItems.count }
-        if tableView === studentTable { return students.count }
+        if tableView === studentTable { return entryRowCount }
         if tableView === settingsClassTable {return settingsClassRows.count}
         return 0
     }
@@ -2322,15 +2450,32 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             return paddedCell(cell)
         }
         if tableView === studentTable {
-            guard students.indices.contains(row) else { return nil }
-            let student = students[row]
+            guard let student=entryStudent(row) else {return nil}
+            if id=="enrollment" {
+                let popup=NSPopUpButton()
+                popup.controlSize = .small
+                popup.addItems(withTitles:["正常","重修"])
+                popup.selectItem(at:student.enrollment=="重修" ? 1 : 0)
+                popup.toolTip="录入保留重修成绩，统计默认不含重修，达成度只计正常修读学生。"
+                popup.target=self
+                popup.tag=row
+                popup.action = #selector(chooseEnrollment(_:))
+                let holder=NSView()
+                popup.translatesAutoresizingMaskIntoConstraints=false
+                holder.addSubview(popup)
+                NSLayoutConstraint.activate([popup.centerYAnchor.constraint(equalTo:holder.centerYAnchor),
+                    popup.leadingAnchor.constraint(equalTo:holder.leadingAnchor,constant:4),
+                    popup.trailingAnchor.constraint(equalTo:holder.trailingAnchor,constant:-4)])
+                return holder
+            }
             let editable = isEditableStudentColumn(id)
             styleTableInputCell(cell, editable: editable)
             cell.font = editable
                 ? NSFont.systemFont(ofSize: scoreEntryScale.inputFontSize)
                 : NSFont.monospacedDigitSystemFont(ofSize: scoreEntryScale.inputFontSize, weight: .regular)
             cell.textColor = cell.isEditable ? .controlTextColor : .secondaryLabelColor
-            cell.stringValue = studentValue(student, column: id, row: row)
+            cell.stringValue = id=="className" ? entryClass(row) : studentValue(student, column:id, row:row)
+            if id=="className" {cell.toolTip=cell.stringValue;cell.textColor = .labelColor;cell.font = .systemFont(ofSize:12,weight:.semibold)}
             return paddedCell(cell)
         }
         return nil
@@ -2456,10 +2601,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             questionTypeTable.reloadData()
             return true
         }
-        if location.table === studentTable, location.column <= firstQuestionColumnIndex() {
+        if location.table === studentTable, mergedEntry || location.column <= firstQuestionColumnIndex() {
+            let course=currentSubjectID, group=activeClassID, multi=mergedEntry
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.studentTable.reloadData()
+                guard self.currentSubjectID==course,self.activeClassID==group,self.mergedEntry==multi else {
+                    self.showAlert("粘贴范围已变化","请回到需要录入的班级重新粘贴。"); return
+                }
                 self.presentStudentImportReview(for: text)
             }
             return true
@@ -2540,18 +2689,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             if col == "questionIds" { targetItems[row].questionIds = value }
             return true
         }
-        if table === studentTable, row < students.count {
-            if col == "studentId" { students[row].studentId = value }
-            else if col == "name" { students[row].name = value }
-            else if col == "gender" { students[row].gender = value }
-            else if col == "usual" { students[row].usual = value }
-            else if col.hasPrefix("q:"),
-                    let idx = questionScores.firstIndex(where: { $0.qid == String(col.dropFirst(2)) }),
-                    idx < students[row].scores.count {
-                students[row].scores[idx] = value
-            }
-            return true
-        }
+        if table === studentTable {return setEntryValue(value,row:row,column:col)}
         return false
     }
 
@@ -2580,17 +2718,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             if col == "name" { targetItems[row].name = value }
             if col == "questionIds" { targetItems[row].questionIds = value }
             didUpdate = true
-        } else if identifier.contains("\(ObjectIdentifier(studentTable).hashValue)") && row < students.count {
-            if col == "studentId" { students[row].studentId = value }
-            else if col == "name" { students[row].name = value }
-            else if col == "gender" { students[row].gender = value }
-            else if col == "usual" { students[row].usual = value }
-            else if col.hasPrefix("q:"),
-                    let idx = questionScores.firstIndex(where: { $0.qid == String(col.dropFirst(2)) }),
-                    idx < students[row].scores.count {
-                students[row].scores[idx] = value
-            }
-            didUpdate = true
+        } else if identifier.contains("\(ObjectIdentifier(studentTable).hashValue)") {
+            didUpdate=setEntryValue(value,row:row,column:col)
         }
         if refresh { recalculateAndReload() }
         if didUpdate { scheduleAutosave() }
@@ -3199,6 +3328,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     @objc func addStudent() {
+        guard !mergedEntry else {showAlert("请先切换到分班录入","选定班级后再增删单个学生或同步 Excel。合班录入可用带班级和学号的表格批量导入。");return}
         window?.makeFirstResponder(nil)
         students.append(StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count)))
         studentCountField.stringValue = String(students.count)
@@ -3208,6 +3338,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         focusEditableCell(in: studentTable, row: students.count - 1, column: column)
     }
     @objc func deleteStudent() {
+        guard !mergedEntry else {showAlert("请先切换到分班录入","选定班级后再增删单个学生或同步 Excel。合班录入可用带班级和学号的表格批量导入。");return}
         let row = studentTable.selectedRow
         guard students.indices.contains(row) else { return }
         window?.makeFirstResponder(nil)
@@ -3246,6 +3377,18 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         do {
             let plan = try runStudentImportPlan(text: text)
             let summary = plan["summary"] as? [String: Any] ?? [:]
+            if mergedEntry {
+                let alert=NSAlert()
+                alert.messageText="确认合班导入 · \(classRosters.count) 个教学班"
+                let matches=summary["matched"] as? Int ?? 0
+                let newCount=summary["new"] as? Int ?? 0
+                let detail=(plan["preview"] as? [String] ?? []).joined(separator:"\n")
+                alert.informativeText="按学号更新 \(matches) 人，新增 \(newCount) 人。空白分数保留原值，导入前备份全部教学班。\n\n"+detail
+                alert.addButton(withTitle:"确认导入")
+                alert.addButton(withTitle:"取消")
+                if alert.runModal() == .alertFirstButtonReturn {try applyCombinedPlan(plan)}
+                return
+            }
             let preview = (plan["preview"] as? [[String: Any]] ?? []).prefix(8).map { row in
                 let status = row["status"] as? String ?? ""
                 let id = row["student_id"] as? String ?? ""
@@ -3265,11 +3408,15 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     func runStudentImportPlan(text: String) throws -> [String: Any] {
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "text": text,
-            "existing_students": students.map { ["student_id": $0.studentId, "name": $0.name, "gender": $0.gender, "usual": $0.usual, "scores": $0.scores] },
+            "existing_students": students.map { ["student_id": $0.studentId, "name": $0.name, "gender": $0.gender, "usual": $0.usual, "scores": $0.scores, "enrollment": $0.enrollment] },
             "question_ids": questionScores.map(\.qid)
         ]
+        if mergedEntry {
+            payload["class_rosters"]=liveClasses.map { ["id":$0.id,"class_name":$0.name,"students":groupRows($0.rows)] as [String:Any] }
+            payload.removeValue(forKey:"existing_students")
+        }
         let configURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("student_import_\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: configURL) }
         try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]).write(to: configURL, options: [.atomic])
@@ -3328,12 +3475,13 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
                 name: item["name"] as? String ?? "",
                 gender: item["gender"] as? String ?? "",
                 usual: item["usual"] as? String ?? "",
-                scores: scores
+                scores: scores, enrollment: item["enrollment"] as? String == "重修" ? "重修" : "正常"
             )
         }
     }
 
     @objc func importFromExcelWorkbook() {
+        guard !mergedEntry else {showAlert("请先切换到分班录入","选定班级后再增删单个学生或同步 Excel。合班录入可用带班级和学号的表格批量导入。");return}
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -3459,7 +3607,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
                     name: item["name"] as? String ?? "",
                     gender: item["gender"] as? String ?? "",
                     usual: item["usual"] as? String ?? "",
-                    scores: scores
+                    scores: scores, enrollment: item["enrollment"] as? String == "重修" ? "重修" : "正常"
                 )
             }
             studentCountField.stringValue = "\(students.count)"
@@ -4167,7 +4315,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
                     name: item["name"] as? String ?? "",
                     gender: item["gender"] as? String ?? "",
                     usual: item["usual"] as? String ?? "",
-                    scores: scores
+                    scores: scores, enrollment: item["enrollment"] as? String == "重修" ? "重修" : "正常"
                 )
             }
             studentCountField.stringValue = "\(students.count)"
@@ -4212,8 +4360,9 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
         syncClassControls()
         let valid = validStudents()
         let paperTotal = paperTotalScore()
-        let prefix = classRosters.count > 1 ? "\(teachingClassName)　·　" : ""
-        entryPosition.stringValue = "\(prefix)名单 \(valid.count) 人　·　期末共 \(questionScores.count) 题　·　满分 \(paperTotal.clean) 分"
+        let prefix = mergedEntry ? "合班录入 · \(classRosters.count) 个班　·　" : classRosters.count > 1 ? "\(teachingClassName)　·　" : ""
+        let size = mergedEntry ? liveClasses.flatMap(\.rows).filter { !$0.studentId.isEmpty || !$0.name.isEmpty }.count : valid.count
+        entryPosition.stringValue = "\(prefix)名单 \(size) 人　·　期末共 \(questionScores.count) 题　·　满分 \(paperTotal.clean) 分"
         attainmentSummaryText.string = attainmentSummary(valid: reportStudents(), paperTotal: paperTotal)
         if tabs.selectedTabViewItem?.view === statisticsRoot { refreshStatisticsPreview() }
     }
@@ -4234,7 +4383,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
         let knowledge = knowledgeItems.filter { !placeholders.contains($0.name.trimmingCharacters(in: .whitespacesAndNewlines)) }
         let covered = Set(knowledge.flatMap { expandedQuestionIds(from: $0.questionIds) }).intersection(validIDs)
         if let issue = classIssue() { return issue }
-        let intro = "课程 \(courseField.stringValue)    班级 \(outputClassName)\n学生 \(valid.count) 人    试卷满分 \(paperTotal.clean) 分\n知识点已标注 \(covered.count) / \(questionScores.count) 题，可到“题型与目标”完善。\n"
+        let intro = "课程 \(courseField.stringValue)    班级 \(outputClassName)\n正常修读 \(valid.count) 人    重修 \(allReportStudents().count-valid.count) 人不计入    试卷满分 \(paperTotal.clean) 分\n知识点已标注 \(covered.count) / \(questionScores.count) 题，可到“题型与目标”完善。\n"
         guard !valid.isEmpty, !questionScores.isEmpty, paperTotal > 0 else {
             return intro + "\n请先设置试题并录入成绩。教师意见可先填写保存。"
         }
@@ -4684,7 +4833,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
         panel.title = "保存成绩统计报告"
         if #available(macOS 11.0, *) { panel.allowedContentTypes = [.pdf] }
         else { panel.allowedFileTypes = ["pdf"] }
-        panel.nameFieldStringValue = "\(outputBaseName)_正式成绩统计报告.pdf"
+        panel.nameFieldStringValue = "\(outputBaseName)_\(enrollmentFilter.titleOfSelectedItem ?? "不含重修")_成绩统计报告.pdf"
         if !outputField.stringValue.isEmpty { panel.directoryURL = URL(fileURLWithPath: outputField.stringValue, isDirectory: true) }
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         do {
@@ -4777,6 +4926,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
     func runBackendGeneration(overrides: [String: Any] = [:]) throws -> [String: Any] {
         try validateReportInfo(requireThreshold: overrides["report_output_path"] != nil)
         var config = outputConfig(includeBlankStudents: overrides["report_output_path"] != nil || overrides["score_output_path"] != nil)
+        if overrides["report_output_path"] != nil {config["enrollment_scope"]="regular"}
         config["skip_word_report"] = true
         config.merge(overrides) { _, new in new }
         let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -4949,13 +5099,14 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
             "usual_weight": Double(usualWeightField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0.3,
             "final_weight": Double(finalWeightField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0.7,
             "output_dir": outputField.stringValue,
+            "enrollment_scope": enrollmentScope,
             "score_entry_scale": scoreEntryScale.rawValue,
             "statistics_sections": StatisticsReportSection.allCases.filter { selectedStatisticsSections.contains($0) }.map(\.rawValue),
             "question_type_edits": typeEdits,
             "question_types": questionTypes.map { ["name": $0.name, "count": $0.count, "points": $0.points] },
             "knowledge_points": knowledgeItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
             "target_points": targetItems.map { ["name": $0.name, "question_ids": $0.questionIds] },
-            "students": savedStudents.map { ["student_id": $0.studentId, "name": $0.name, "gender": $0.gender, "usual": $0.usual, "scores": $0.scores] }
+            "students": savedStudents.map { ["student_id": $0.studentId, "name": $0.name, "gender": $0.gender, "usual": $0.usual, "scores": $0.scores, "enrollment": $0.enrollment] }
         ]
     }
 
