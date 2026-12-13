@@ -4,6 +4,7 @@ import copy
 import json
 import math
 import os
+import platform
 import tempfile
 import uuid
 import unicodedata
@@ -14,6 +15,22 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from backend_generate import run as run_backend_generation, safe_filename, make_questions, make_groups, invert_groups
 from statistics_pdf import preview_statistics, SECTIONS
 from student_import_plan import run_payload
+
+FEEDBACK_STAGES=('安装与启动','基本设置','题型与目标','成绩录入','成绩统计报告','课程目标达成度分析','其他')
+FEEDBACK_TYPES=('使用问题','改进建议','结果有误','其他')
+
+def format_review_feedback(version,system,local_time,stage,category,problem,steps='',expected=''):
+    """Explicit fields only: never inspect course models, files, accounts or logs."""
+    if not str(problem).strip():raise ValueError('请填写“问题或建议”后再复制或保存。')
+    return '\n'.join([
+        '学生一体化成绩系统 · 同事审核版使用反馈',
+        f'版本：v{version}',f'系统：{system}',f'本地时间：{local_time}',
+        f'使用环节：{stage}',f'反馈类型：{category}','',
+        '问题或建议：',str(problem).strip(),'',
+        '操作步骤：',str(steps).strip() or '未填写','',
+        '期望结果：',str(expected).strip() or '未填写','',
+        '请勿填写真实学生信息。复制后可在微信中粘贴，发送给试用邀请人。',
+        '本反馈由使用者主动复制或保存，程序不会自动发送。',''])
 
 class ReviewFeatures:
     def _build_ui(self):
@@ -47,7 +64,73 @@ class ReviewFeatures:
         self._class_toolbar()
         self.notebook.bind('<<NotebookTabChanged>>', self.tab_changed)
         for variable in self.review_fields.values(): variable.trace_add('write',lambda *_:self.schedule_autosave())
-        ttk.Label(self, textvariable=self.save_status, anchor='w').pack(fill='x',padx=16,pady=(0,3))
+        status=ttk.Frame(self);status.pack(fill='x',padx=16,pady=(0,4))
+        ttk.Label(status,textvariable=self.save_status,anchor='w').pack(side='left',fill='x',expand=True)
+        self.feedback_button=ttk.Button(status,text='使用反馈',command=self.open_feedback)
+        self.feedback_button.pack(side='right')
+        self.feedback_window=None
+
+    def open_feedback(self):
+        if self.feedback_window is not None and self.feedback_window.winfo_exists():
+            self.feedback_window.deiconify();self.feedback_window.lift();self.feedback_problem.focus_set();return
+        dialog=tk.Toplevel(self);self.feedback_window=dialog
+        dialog.title(f'使用反馈 · 同事审核版 v{APP_VERSION}')
+        dialog.geometry('730x690');dialog.minsize(650,620);dialog.transient(self)
+        dialog.protocol('WM_DELETE_WINDOW',self.close_feedback)
+        release,version,*_=platform.win32_ver()
+        system='Windows '+(' '.join(x for x in (release,version) if x) or '（系统版本未提供）')
+        self.feedback_metadata=dict(version=APP_VERSION,system=system,local_time=datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+        frame=ttk.Frame(dialog,padding=16);frame.pack(fill='both',expand=True)
+        ttk.Label(frame,text='使用反馈',font=('Microsoft YaHei UI',14,'bold')).pack(anchor='w')
+        ttk.Label(frame,text=f"同事审核版 v{APP_VERSION}　{system}\n本地时间：{self.feedback_metadata['local_time']}",wraplength=660).pack(anchor='w',pady=(4,10))
+        ttk.Label(frame,text='请勿填写真实学生信息。复制后可在微信中粘贴，发送给试用邀请人。\n只包含下方填写内容和版本、系统版本、本地时间；不读取成绩、文件路径、账号或日志，不会自动发送。',wraplength=660,foreground='#765018').pack(fill='x',pady=(0,10))
+        selectors=ttk.Frame(frame);selectors.pack(fill='x',pady=(0,8));selectors.columnconfigure(1,weight=1);selectors.columnconfigure(3,weight=1)
+        page=self.notebook.index(self.notebook.select())
+        self.feedback_stage=tk.StringVar(value=FEEDBACK_STAGES[page+1] if 0<=page<5 else '其他')
+        self.feedback_type=tk.StringVar(value='使用问题')
+        for column,title,variable,values in [(0,'使用环节',self.feedback_stage,FEEDBACK_STAGES),(2,'反馈类型',self.feedback_type,FEEDBACK_TYPES)]:
+            ttk.Label(selectors,text=title).grid(row=0,column=column,padx=(0,6))
+            ttk.Combobox(selectors,textvariable=variable,values=values,state='readonly',width=19).grid(row=0,column=column+1,sticky='ew',padx=(0,10))
+        fields=[]
+        for title,height in [('问题或建议（必填）',6),('操作步骤（选填）',4),('期望结果（选填）',3)]:
+            ttk.Label(frame,text=title).pack(anchor='w',pady=(5,2))
+            holder=ttk.Frame(frame);holder.pack(fill='both',expand=True)
+            editor=tk.Text(holder,height=height,wrap='word',undo=True,font=('Microsoft YaHei UI',10))
+            scroll=ttk.Scrollbar(holder,orient='vertical',command=editor.yview);editor.configure(yscrollcommand=scroll.set)
+            scroll.pack(side='right',fill='y');editor.pack(side='left',fill='both',expand=True);fields.append(editor)
+        self.feedback_problem,self.feedback_steps,self.feedback_expected=fields
+        self.feedback_notice=tk.StringVar()
+        ttk.Label(frame,textvariable=self.feedback_notice,foreground='#765018',wraplength=660).pack(fill='x',pady=(7,3))
+        buttons=ttk.Frame(frame);buttons.pack(fill='x',pady=(6,0))
+        self.feedback_copy_button=ttk.Button(buttons,text='复制反馈',command=self.copy_feedback);self.feedback_copy_button.pack(side='left',padx=(0,8))
+        self.feedback_save_button=ttk.Button(buttons,text='保存为 TXT…',command=self.save_feedback);self.feedback_save_button.pack(side='left')
+        ttk.Button(buttons,text='关闭',command=self.close_feedback).pack(side='right')
+        self.feedback_problem.focus_set()
+
+    def feedback_text(self):
+        return format_review_feedback(**self.feedback_metadata,stage=self.feedback_stage.get(),category=self.feedback_type.get(),
+            problem=self.feedback_problem.get('1.0','end-1c'),steps=self.feedback_steps.get('1.0','end-1c'),expected=self.feedback_expected.get('1.0','end-1c'))
+
+    def copy_feedback(self):
+        try:
+            text=self.feedback_text();self.clipboard_clear();self.clipboard_append(text)
+            self.feedback_notice.set('已复制。请在微信中粘贴，发送给试用邀请人。')
+        except ValueError as exc:self.feedback_notice.set(str(exc));self.feedback_problem.focus_set()
+        except tk.TclError:self.feedback_notice.set('未能复制，请重试或保存为 TXT。')
+
+    def save_feedback(self):
+        try:text=self.feedback_text()
+        except ValueError as exc:self.feedback_notice.set(str(exc));self.feedback_problem.focus_set();return
+        filename=f'学生成绩系统_使用反馈_v{APP_VERSION}_{datetime.now():%Y%m%d_%H%M%S}.txt'
+        path=filedialog.asksaveasfilename(parent=self.feedback_window,title='保存使用反馈',initialfile=filename,defaultextension='.txt',filetypes=[('文本文件','*.txt')])
+        if not path:return
+        try:
+            Path(path).write_text(text,encoding='utf-8-sig')
+            self.feedback_notice.set('已保存反馈 TXT，可通过微信发送给试用邀请人。')
+        except OSError:self.feedback_notice.set('保存失败，请检查保存位置后重试。')
+
+    def close_feedback(self):
+        if self.feedback_window is not None:self.feedback_window.withdraw()
 
     def _basic_settings_tab(self,parent):
         outer,content=self._scrollable_tab(parent)
@@ -1075,4 +1158,4 @@ class ReviewFeatures:
         return config
 
 # The shared model is imported after the mixin so either module can be imported first.
-from windows_app import StudentRow, QuestionType, GroupItem, CourseRecord, EditableTreeview, parse_points, clean_number, expanded_question_ids
+from windows_app import APP_VERSION, StudentRow, QuestionType, GroupItem, CourseRecord, EditableTreeview, parse_points, clean_number, expanded_question_ids

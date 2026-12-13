@@ -2,7 +2,7 @@ name: Windows review build
 on:
   workflow_dispatch:
   push:
-    branches: [codex/review-v2.3.2]
+    branches: [codex/review-v2.3.3]
     tags: ["windows-v*"]
 permissions:
   contents: read
@@ -26,6 +26,8 @@ jobs:
         run: python -m pip install -r requirements-review.txt
       - name: Verify report outputs
         run: python scripts/review_parity.py windows-parity.json
+      - name: Check the fictional three-class example in the user manual
+        run: python scripts/check_review_example.py
       - name: Test shared statistics
         run: python -m unittest discover -s tests -p test_statistics_pdf.py -v
       - name: Test multiple teaching classes
@@ -43,7 +45,7 @@ jobs:
         run: ./scripts/build_review_windows.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: GradeSystem-2.3.2-Windows-x64
+          name: GradeSystem-2.3.3-Windows-x64
           if-no-files-found: error
           retention-days: 5
           path: |

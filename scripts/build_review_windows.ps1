@@ -14,24 +14,43 @@ if (!(Test-Path $iscc)) {
 & $iscc /Qp scripts/review_setup.iss
 Assert-Success 'Setup'
 $file = (Get-Item artifacts/*Setup.exe).FullName
-$target = Join-Path $env:RUNNER_TEMP '审核验证\应用'
-$p=Start-Process -FilePath $file -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $target + '"') -PassThru -Wait
+$target = Join-Path $env:LOCALAPPDATA 'Programs\GradeSystemReview'
+if (Test-Path $target) { throw 'Default installation directory is already in use. Run this check on a clean Windows runner.' }
+$p=Start-Process -FilePath $file -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
 if ($p.ExitCode -ne 0) { throw "Setup exit $($p.ExitCode)" }
 python scripts/verify_review_tree.py "$target"
 Assert-Success 'Installed content scan'
 $appPath = Join-Path $target 'GradeSystemReview.exe'
 if ((Get-FileHash $appPath).Hash -ne (Get-FileHash 'dist/GradeSystemReview/GradeSystemReview.exe').Hash) { throw 'Installed executable mismatch' }
+$shell=New-Object -ComObject WScript.Shell
+$lnk=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) '学生一体化成绩系统审核版.lnk'
+if (!(Test-Path -LiteralPath $lnk) -or $shell.CreateShortcut($lnk).TargetPath -ne $appPath) { throw 'Desktop shortcut missing or incorrect' }
+Write-Host 'Verified per-user install and desktop shortcut target'
 $env:APPDATA=Join-Path $env:RUNNER_TEMP '审核验证\空白用户'
-$proc=Start-Process -FilePath $appPath -WorkingDirectory $target -PassThru
+$oldPath=$env:Path
+try {
+    $env:Path="$env:WINDIR\system32;$env:WINDIR"
+    $env:PYTHONHOME=$null
+    $env:PYTHONPATH=$null
+    Start-Process -FilePath $lnk
+    for ($i=0;$i -lt 20;$i++) {
+        Start-Sleep -Milliseconds 400
+        $proc=Get-Process -Name GradeSystemReview -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $appPath } | Select-Object -First 1
+        if ($proc) { break }
+    }
+    if (!$proc) { throw 'Could not start installed application through its desktop shortcut' }
+} finally {
+    $env:Path=$oldPath
+}
 try {
     for ($i=0;$i -lt 70;$i++) {
         Start-Sleep -Milliseconds 500
         $proc.Refresh()
         if ($proc.HasExited) {throw 'App quit on launch'}
-        if ($proc.MainWindowTitle -like '*2.3.2*' -and $proc.Responding) {break}
+        if ($proc.MainWindowTitle -like '*2.3.3*' -and $proc.Responding) {break}
     }
     Write-Host "Installed title: $($proc.MainWindowTitle)"
-    if ($proc.MainWindowTitle -notlike '*2.3.2*' -or !$proc.Responding) { throw 'No running review window' }
+    if ($proc.MainWindowTitle -notlike '*2.3.3*' -or !$proc.Responding) { throw 'No running review window' }
     foreach ($f in (Get-ChildItem $env:APPDATA -Recurse -File -Filter '*.json' -ErrorAction SilentlyContinue)) {
         $data = Get-Content -Raw -LiteralPath $f.FullName | ConvertFrom-Json
         if ($data.course_name -or $data.class_name -or $data.term -or ($data.students | Where-Object { $_.name -or $_.student_id -or $_.usual -or ($_.scores | Where-Object { $_ }) })) { throw 'First launch contains course, roster or grades' }

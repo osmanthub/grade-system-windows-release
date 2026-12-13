@@ -2,8 +2,8 @@
 [Setup]
 AppId={{313229C5-D633-4887-9606-136A57E1B53F}
 AppName={#ReviewName}
-AppVersion=2.3.2
-VersionInfoVersion=2.3.2.0
+AppVersion=2.3.3
+VersionInfoVersion=2.3.3.0
 AppPublisher=osmanthub
 DefaultDirName={localappdata}\Programs\GradeSystemReview
 DefaultGroupName={#ReviewName}
@@ -12,7 +12,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 OutputDir=..\artifacts
-OutputBaseFilename=GradeSystem-2.3.2-Windows-x64-Setup
+OutputBaseFilename=GradeSystem-2.3.3-Windows-x64-Setup
 SetupIconFile=..\assets\AppIcon.ico
 UninstallDisplayIcon={app}\GradeSystemReview.exe
 Compression=lzma2

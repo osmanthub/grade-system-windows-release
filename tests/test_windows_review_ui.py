@@ -512,7 +512,139 @@ class WindowsReviewTest(unittest.TestCase):
         self.assertEqual(backups[-1]['class_rosters'],before['class_rosters'])
         self.assertEqual(backups[-1]['combined_notes']['reflection'],'整课合并意见')
 
+    def test_feedback_ui_copy_save_privacy_and_session_restore(self):
+        import codecs
+        c=self.app;c.apply_config_dict(self.config());c.notebook.select(2);c.update()
+        before=copy.deepcopy(c._build_config(True))
+        if c.feedback_window is not None and c.feedback_window.winfo_exists():c.feedback_window.destroy()
+        c.feedback_window=None
+        with patch('windows_review_ui.platform.win32_ver',return_value=('11','10.0.22631','','')):
+            c.feedback_button.invoke();c.update()
+        self.assertIn('v2.3.3',c.title());self.assertIn('v2.3.3',c.feedback_window.title())
+        self.assertEqual(c.feedback_stage.get(),'成绩录入')
+        self.assertEqual(c.feedback_type.get(),'使用问题')
+        c.feedback_type.set('改进建议')
+        c.feedback_problem.insert('1.0','建议放大录入格。')
+        c.feedback_steps.insert('1.0','打开录入页，然后选择一个单元格。')
+        c.feedback_expected.insert('1.0','希望看清当前录入位置。')
+        c.feedback_copy_button.invoke();c.update()
+        text=c.clipboard_get()
+        self.assertIn('版本：v2.3.3',text);self.assertIn('系统：Windows 11 10.0.22631',text)
+        self.assertIn('本地时间：',text);self.assertIn('使用环节：成绩录入',text)
+        self.assertIn('反馈类型：改进建议',text);self.assertIn('建议放大录入格。',text)
+        self.assertIn('微信',c.feedback_notice.get())
+        for private in ['模拟课程','审核测试','模拟学期','模拟教师','T001','T002','模拟学生一',self.scratch.name]:self.assertNotIn(private,text)
+        destination=Path(self.scratch.name)/'feedback-ui.txt'
+        with patch('windows_review_ui.filedialog.asksaveasfilename',return_value=str(destination)) as choose:
+            c.feedback_save_button.invoke()
+            self.assertRegex(choose.call_args.kwargs['initialfile'],r'v2\.3\.3_\d{8}_\d{6}\.txt$')
+        self.assertTrue(destination.read_bytes().startswith(codecs.BOM_UTF8))
+        self.assertEqual(destination.read_text(encoding='utf-8-sig'),text)
+        c.close_feedback();c.update();self.assertEqual(c.feedback_window.state(),'withdrawn')
+        c.feedback_button.invoke();c.update()
+        self.assertEqual(c.feedback_text(),text)
+        self.assertEqual(c._build_config(True),before)
+        c.save_autosaved_draft();saved=json.loads(c.autosave_draft_path().read_text())
+        self.assertNotIn('建议放大录入格',json.dumps(saved,ensure_ascii=False))
+        c.close_feedback()
+
+    def test_feedback_required_field_current_page_and_all_pages_button(self):
+        from windows_review_ui import FEEDBACK_STAGES
+        c=self.app;c.apply_config_dict(self.config())
+        for index in range(5):
+            c.notebook.select(index);c.update()
+            self.assertTrue(c.feedback_button.winfo_ismapped())
+            self.assertLessEqual(c.feedback_button.winfo_rooty()+c.feedback_button.winfo_height(),c.winfo_rooty()+c.winfo_height())
+            if c.feedback_window is not None and c.feedback_window.winfo_exists():c.feedback_window.destroy()
+            c.feedback_window=None;c.feedback_button.invoke();c.update()
+            self.assertEqual(c.feedback_stage.get(),FEEDBACK_STAGES[index+1])
+            c.close_feedback()
+        c.open_feedback();c.clipboard_clear();c.clipboard_append('反馈未填写前的剪贴板')
+        c.feedback_copy_button.invoke()
+        self.assertEqual(c.clipboard_get(),'反馈未填写前的剪贴板')
+        self.assertIn('请填写',c.feedback_notice.get())
+        with patch('windows_review_ui.filedialog.asksaveasfilename') as choose:
+            c.feedback_save_button.invoke();choose.assert_not_called()
+        c.feedback_problem.insert('1.0','测试取消保存。')
+        with patch('windows_review_ui.filedialog.asksaveasfilename',return_value=''):
+            c.feedback_save_button.invoke()
+        self.assertEqual(c.feedback_problem.get('1.0','end-1c'),'测试取消保存。')
+        c.close_feedback()
+
+    def test_public_sample_three_class_empty_course_walkthrough(self):
+        from backend_generate import make_questions,make_groups,invert_groups
+        from course_report import analyze
+        from statistics_pdf import preview_statistics
+        source=Path(__file__).resolve().parents[1]/'docs'/'审核示例_v2.3.3'/'模拟成绩_三班.txt'
+        sample=source.read_text(encoding='utf-8-sig')
+        c=self.app;c.reset_for_new_subject();c.notebook.select(0);c.update()
+        self.assertEqual(c.students,[]);self.assertEqual(c.question_types,[])
+        self.assertEqual(len(c.class_rosters),1)
+        c.course_var.set('公开审核示例课程');c.term_var.set('模拟学期')
+        c.output_dir_var.set(self.scratch.name)
+        c.usual_weight_var.set('0.30');c.final_weight_var.set('0.70')
+        class_ids=[]
+        for index,name in enumerate(['示例一班','示例二班','示例三班']):
+            if index:c.class_add_button.invoke();c.update()
+            c.settings_class_name.set(name);c.settings_class_rows.set('0');c.class_apply_button.invoke()
+            class_ids.append(c.active_class_id)
+            self.assertEqual(c.students,[])
+        self.assertEqual([r['class_name'] for r in c.class_rosters],['示例一班','示例二班','示例三班'])
+        c.basic_next_button.invoke();c.update()
+        self.assertEqual(c.notebook.index(c.notebook.select()),1)
+        c.add_question_type()
+        for column,value in [('name','计算题'),('count','3'),('points','20、30、50')]:
+            c.on_table_edit(c.question_type_table,'0',column,value)
+        self.assertEqual([q['max_score'] for q in c.question_scores],[20,30,50])
+        for index,(name,questions) in enumerate([('目标一','Q1-Q2'),('目标二','Q3')]):
+            c.add_target()
+            c.on_table_edit(c.target_table,str(index),'name',name)
+            c.on_table_edit(c.target_table,str(index),'question_ids',questions)
+        c.commit_editors();c.notebook.select(0);c.update();c.basic_entry_button.invoke();c.update()
+        self.assertEqual(c.notebook.index(c.notebook.select()),2)
+        c.entry_scope.set('all');c.entry_scope_changed();c.update()
+        self.assertEqual(c.student_table.get_children(),())
+        c.clipboard_clear();c.clipboard_append(sample)
+        with patch('windows_review_ui.messagebox.askokcancel',return_value=True) as confirm,patch('windows_review_ui.messagebox.showerror') as error:
+            c.paste_students_from_clipboard();error.assert_not_called();confirm.assert_called_once()
+        c.update()
+        self.assertEqual(len(c.student_table.get_children()),6)
+        self.assertEqual([len(r['students']) for r in c.class_rosters],[2,2,2])
+        self.assertEqual([c.frozen_class_table.item(str(i),'values')[0] for i in range(6)],['示例一班']*2+['示例二班']*2+['示例三班']*2)
+        self.assertEqual(c.class_rosters[1]['students'][1]['scores'][0],'0')
+        self.assertEqual(c.class_rosters[2]['students'][1]['student_id'],'T006')
+        self.assertEqual(c.class_rosters[2]['students'][1]['enrollment'],'重修')
+        self.assertEqual(c.enrollment_scope.get(),'regular')
+        self.assertEqual(preview_statistics(c._output_config())['roster'],1)
+        c.report_scope.set('all');c.report_scope_changed();c.notebook.select(3);c.update()
+        output=c._output_config();result=preview_statistics(output)
+        self.assertEqual(output['class_names'],['示例一班','示例二班','示例三班'])
+        self.assertEqual(len(output['students']),6)
+        self.assertEqual(result['roster'],5);self.assertEqual(result['complete'],5)
+        self.assertEqual(result['total'],'78.60 分');self.assertTrue(result['exportable'])
+        self.assertIn('78.60',c.statistics_summary.get())
+        questions=make_questions(output['question_types']);qids={q.qid for q in questions}
+        targets=make_groups(output['target_points'],qids,'课程目标')
+        knowledge=make_groups(output['knowledge_points'],qids,'知识点')
+        report=analyze(output,questions,invert_groups(knowledge),targets)
+        self.assertEqual(len(report.students),5);self.assertAlmostEqual(float(report.attainment),0.786,places=6)
+        c.notebook.select(4);c.update();c.refresh_attainment()
+        self.assertIn('综合达成度 0.786',c.attainment_summary_text.get('1.0','end'))
+        c.save_autosaved_draft();subject_id=c.current_subject_id;c.load_subject_draft(subject_id)
+        self.assertEqual([r['id'] for r in c.class_rosters],class_ids)
+        self.assertEqual([len(r['students']) for r in c.class_rosters],[2,2,2])
+        self.assertEqual(c.class_rosters[2]['students'][1]['enrollment'],'重修')
+
 class HeadlessRoutingTest(unittest.TestCase):
+    def test_feedback_formatter_is_explicit_and_requires_problem(self):
+        from windows_review_ui import format_review_feedback
+        metadata=dict(version='2.3.3',system='Windows 11 10.0.22631',local_time='2026-12-13 10:00:00',stage='基本设置',category='使用问题')
+        with self.assertRaises(ValueError):format_review_feedback(**metadata,problem='  ')
+        text=format_review_feedback(**metadata,problem='找不到按钮。')
+        self.assertIn('版本：v2.3.3',text)
+        self.assertIn('操作步骤：\n未填写',text);self.assertIn('期望结果：\n未填写',text)
+        self.assertIn('不会自动发送',text);self.assertIn('请勿填写真实学生信息',text)
+
     def test_empty_class_record_guard_preserves_zero_and_notes(self):
         from windows_review_ui import ReviewFeatures
         blank=dict(student_id='',name='',gender='',usual='',scores=['',''],enrollment='正常')

@@ -696,6 +696,158 @@ enum AppTheme {
     static let softAccent = NSColor.controlAccentColor.withAlphaComponent(0.12)
 }
 
+#if REVIEW_BUILD
+// This sheet has no reference to a course, a roster or a report. Only its own fields are exported.
+final class ReviewFeedback: NSObject {
+    static let version = "2.3.3"
+    let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 584, height: 548), styleMask: [.titled], backing: .buffered, defer: false)
+    let stage = NSPopUpButton()
+    let category = NSPopUpButton()
+    let problem = NSTextView()
+    let steps = NSTextView()
+    let expected = NSTextView()
+    let notice = NSTextField(labelWithString: "")
+    let details = NSTextField(labelWithString: "")
+    lazy var copyButton = NSButton(title: "复制反馈", target: self, action: #selector(copyFeedback))
+    lazy var saveButton = NSButton(title: "保存为 TXT…", target: self, action: #selector(saveFeedback))
+    lazy var closeButton = NSButton(title: "关闭", target: self, action: #selector(dismiss))
+    let systemVersion: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+    }()
+    var clipboard = NSPasteboard.general
+
+    override init() {
+        super.init()
+        panel.title = "使用反馈 · 同事审核版 v\(Self.version)"
+        panel.isReleasedWhenClosed = false
+        panel.isRestorable = false
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .width
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 22, bottom: 18, right: 22)
+        stack.widthAnchor.constraint(equalToConstant: 584).isActive = true
+        let title = NSTextField(labelWithString: "使用反馈")
+        title.font = .boldSystemFont(ofSize: 18)
+        details.font = .systemFont(ofSize: 12)
+        details.textColor = .secondaryLabelColor
+        stack.addArrangedSubview(title)
+        stack.addArrangedSubview(details)
+        stage.addItems(withTitles: ["安装与启动","基本设置","题型与目标","成绩录入","成绩统计报告","课程目标达成度分析","其他"])
+        category.addItems(withTitles: ["使用问题","改进建议","结果有误","其他"])
+        let choices = NSStackView(views: [NSTextField(labelWithString:"使用环节"),stage,NSView(),NSTextField(labelWithString:"反馈类型"),category])
+        choices.alignment = .centerY
+        stage.widthAnchor.constraint(equalToConstant: 190).isActive = true
+        category.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        stack.addArrangedSubview(choices)
+        for (label, editor, height) in [("问题或建议（必填）",problem,88),("操作步骤（选填）",steps,58),("期望结果（选填）",expected,58)] {
+            let caption = NSTextField(labelWithString: label)
+            caption.font = .systemFont(ofSize: 13, weight: .medium)
+            stack.addArrangedSubview(caption)
+            let scroll = NSScrollView()
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.borderType = .bezelBorder
+            scroll.heightAnchor.constraint(equalToConstant: CGFloat(height)).isActive = true
+            editor.frame = NSRect(x: 0, y: 0, width: 520, height: height)
+            editor.isRichText = false
+            editor.font = .systemFont(ofSize: 13)
+            editor.isVerticallyResizable = true
+            editor.isHorizontallyResizable = false
+            editor.textContainer?.widthTracksTextView = true
+            editor.autoresizingMask = [.width]
+            editor.textContainerInset = NSSize(width: 5, height: 5)
+            editor.allowsUndo = true
+            editor.isAutomaticTextReplacementEnabled = false
+            editor.setAccessibilityLabel(label)
+            scroll.documentView = editor
+            stack.addArrangedSubview(scroll)
+        }
+        let hint = NSTextField(labelWithString:"请勿填写真实学生信息。反馈只含上述内容，不附带成绩或日志，也不会自动发送。")
+        hint.font = .systemFont(ofSize: 12)
+        hint.textColor = .secondaryLabelColor
+        stack.addArrangedSubview(hint)
+        notice.font = .systemFont(ofSize: 12, weight: .medium)
+        stack.addArrangedSubview(notice)
+        closeButton.keyEquivalent = "\u{1b}"
+        copyButton.bezelColor = NSColor.controlAccentColor
+        let buttons = NSStackView(views:[closeButton, NSView(), saveButton, copyButton])
+        buttons.alignment = .centerY
+        stack.addArrangedSubview(buttons)
+        panel.contentView = stack
+        panel.setContentSize(stack.fittingSize)
+        panel.initialFirstResponder = problem
+    }
+    func stamp(_ date: Date, filename: Bool = false) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = filename ? "yyyyMMdd_HHmmss" : "yyyy-MM-dd HH:mm:ss"
+        return fmt.string(from: date)
+    }
+    func updateMetadata(_ date: Date) {
+        details.stringValue = "同事审核版 v\(Self.version)      \(systemVersion)      本地时间 \(stamp(date))"
+    }
+    func present(on parent: NSWindow, page: Int) {
+        guard panel.sheetParent == nil else { return }
+        if problem.string.isEmpty && steps.string.isEmpty && expected.string.isEmpty {
+            stage.selectItem(at: (0..<5).contains(page) ? page + 1 : 6)
+        }
+        updateMetadata(Date())
+        notice.textColor = .labelColor
+        notice.stringValue = "复制后粘贴到微信，或将 TXT 文件发给邀请您试用的老师。"
+        parent.beginSheet(panel)
+        panel.makeFirstResponder(problem)
+    }
+    @objc func dismiss() { panel.sheetParent?.endSheet(panel) }
+    func content(at date: Date) -> String? {
+        let message = problem.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else {
+            notice.stringValue = "请填写“问题或建议”后再复制或保存。"
+            notice.textColor = .systemRed
+            panel.makeFirstResponder(problem)
+            return nil
+        }
+        func answer(_ text: String) -> String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "未填写" : trimmed
+        }
+        updateMetadata(date)
+        return ["学生一体化成绩系统 · 同事审核版使用反馈",
+                "版本　v\(Self.version)", "系统　\(systemVersion)", "本地时间　\(stamp(date))",
+                "使用环节　\(stage.titleOfSelectedItem ?? "其他")", "反馈类型　\(category.titleOfSelectedItem ?? "其他")",
+                "", "问题或建议", message, "", "操作步骤", answer(steps.string), "", "期望结果", answer(expected.string), ""].joined(separator:"\n")
+    }
+    @objc func copyFeedback() {
+        guard let text = content(at: Date()) else { return }
+        clipboard.clearContents()
+        let ok = clipboard.setString(text, forType: .string)
+        notice.textColor = ok ? .systemGreen : .systemRed
+        notice.stringValue = ok ? "已复制。请在微信中粘贴，发送给邀请您试用的老师。" : "复制失败，请改用“保存为 TXT”。"
+    }
+    func write(_ text: String, to url: URL) {
+        do {
+            try Data(("\u{FEFF}" + text).utf8).write(to: url, options: .atomic)
+            notice.textColor = .systemGreen
+            notice.stringValue = "已保存反馈。请用微信发送这个 TXT 文件。"
+        } catch {
+            notice.textColor = .systemRed
+            notice.stringValue = "保存失败，请检查保存位置或使用“复制反馈”。"
+        }
+    }
+    @objc func saveFeedback() {
+        let date = Date()
+        guard let text = content(at: date) else { return }
+        let save = NSSavePanel()
+        save.allowedFileTypes = ["txt"]
+        save.nameFieldStringValue = "学生成绩系统_使用反馈_v\(Self.version)_\(stamp(date, filename:true)).txt"
+        save.beginSheetModal(for: panel) { [weak self] result in
+            if result == .OK, let url = save.url { self?.write(text, to: url) }
+        }
+    }
+}
+#endif
+
 final class MainWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, TableKeyboardNavigationDelegate, FormKeyboardNavigationDelegate, NSTabViewDelegate {
     let contentWidth: CGFloat = 1080
     let sectionInset: CGFloat = 12
@@ -863,7 +1015,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             defer: false
         )
         #if REVIEW_BUILD
-        window.title = "学生一体化成绩系统 · 同事审核版 v2.3.2"
+        window.title = "学生一体化成绩系统 · 同事审核版 v\(ReviewFeedback.version)"
         #else
         window.title = "学生一体化成绩系统 · v2.3.2"
         #endif
@@ -898,6 +1050,16 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
         tabs.translatesAutoresizingMaskIntoConstraints = false
         rootStack.addArrangedSubview(tabs)
+        #if REVIEW_BUILD
+        let reviewLabel = NSTextField(labelWithString:"同事审核版 v\(ReviewFeedback.version)")
+        reviewLabel.textColor = .secondaryLabelColor
+        reviewLabel.font = .systemFont(ofSize: 11)
+        let bar = NSStackView(views:[reviewLabel, NSView(), feedbackButton])
+        bar.alignment = .centerY
+        bar.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        rootStack.setCustomSpacing(3, after: tabs)
+        rootStack.addArrangedSubview(bar)
+        #endif
         NSLayoutConstraint.activate([
             tabs.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             rootStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
@@ -914,6 +1076,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         tabs.selectTabViewItem(at: 0)
         tabs.delegate = self
     }
+    #if REVIEW_BUILD
+    lazy var feedback = ReviewFeedback()
+    lazy var feedbackButton = actionButton("使用反馈",action:#selector(showFeedback),primary:true)
+    @objc func showFeedback() {
+        guard let window, let item = tabs.selectedTabViewItem else { return }
+        feedback.present(on: window, page: tabs.indexOfTabViewItem(item))
+    }
+    #endif
 
     // The editing table always holds one roster. All other rosters use the same question definitions.
     struct TeachingClass {
