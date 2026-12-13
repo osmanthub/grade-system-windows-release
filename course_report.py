@@ -412,18 +412,18 @@ def render(report):
     def class_comparison():
         if not merged:return
         title('各班与合并达成度对照',f'{course}     {term}',new=True)
-        body('合并结果由所选班级的学生原始成绩逐人汇总计算。每名学生在合并样本中计一次，班级人数不同时按学生人数贡献计算。')
-        note('本表仅纳入姓名或学号已填写、期末成绩及有权重的平时成绩已录全的学生。无身份的成绩、重复学号和空班须先核对。')
+        body('各班使用同一份试卷、同一组课程目标和相同的考核权重。合并时汇总每名学生的平时成绩和各小题得分，每人计一次。')
+        note('表中学生均已填写学号或姓名，期末各题已录全。平时成绩计入评价时，也须逐人录全。空白预留行不计入人数。')
         cohorts=[(name,[r for r in records if r['class_name']==name]) for name in config['class_names']]+[('全部班级合并',records)]
         t=table([45,18,23,26,27,27],len(cohorts)+1)
-        setrow(t,0,['班级','名单人数','贡献人数','平时均分','期末均分','综合达成度'],'lrrrrr',24,9.5,True,line=5)
+        setrow(t,0,['班级','名单人数','有效人数','平时均分','期末均分','综合达成度'],'lrrrrr',24,9.5,True,line=5)
         for row,(name,members) in enumerate(cohorts,1):
             count=len(members)
             u=sum((r['usual'] or Dec(0) for r in members),Dec(0))
             f=sum((sum(r['scores']) for r in members),Dec(0))
             d=(A*u*M+B*f*100)/(100*count*M)
             setrow(t,row,[name,count,count,f'{u/count:.2f}' if all(r['usual'] is not None for r in members) else '—',f'{f/count:.2f}',f'{d:.3f}'],'lrrrrr',25,10,heavy=(5,))
-        note('贡献人数为该班实际纳入本报告计算的学生数。合并达成度等于各班达成度按贡献人数加权后的结果，所有班级使用同一试题、权重和目标映射。')
+        note('合并达成度 ＝ 各班“有效人数 × 达成度”之和 ÷ 各班有效人数之和。计算采用未舍入的原始值，表中结果保留三位小数。')
         section('对照','各班分目标达成度',16)
         t=table([45,51,20,24,26],len(cohorts)*len(groups)+1)
         setrow(t,0,['班级','课程目标','题组满分','期末均分','达成度'],'llrrr',23,9.5,True,line=5)
@@ -637,7 +637,7 @@ def render(report):
                 if i==1:
                     vals=['序号','学号','姓名','性别','平时','期末','总评']+(['班级'] if merged else [])+['Q'+str(q['num']) for q in block]
                 elif i==n+2:
-                    vals=['','班级均分','','',f'{U:.2f}' if all(r['usual'] is not None for r in records) else '—',f'{F:.2f}',f'{sum(totals)/n:.2f}']+(['合并均分'] if merged else [])+[f"{q['total']/n:.2f}" for q in block]
+                    vals=['','合并均分' if merged else '班级均分','','',f'{U:.2f}' if all(r['usual'] is not None for r in records) else '—',f'{F:.2f}',f'{sum(totals)/n:.2f}']+([''] if merged else [])+[f"{q['total']/n:.2f}" for q in block]
                 else:
                     r=records[i-2]
                     vals=[i-1,r['student_id'],r['name'],r['gender'],num(r['usual']) if r['usual'] is not None else '—',num(finals[i-2]),num(totals[i-2])]+([r['class_name']] if merged else [])+[num(x) for x in r['scores'][start_col:start_col+len(block)]]

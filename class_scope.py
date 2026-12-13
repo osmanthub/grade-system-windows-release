@@ -60,7 +60,7 @@ def prepare_config(config):
         groups[member].append(row)
     empty=[name for name,rows in groups.items() if not rows]
     if empty:
-        raise ValueError("所选班级没有有效学生名单，请先录入或取消选择空班。")
+        raise ValueError("所选班级没有有效学生名单，请先录入名单或切回当前班。")
     result["class_names"]=names
     result["class_name"]=current or "合并（"+"、".join(names)+"）"
     result["students"]=[row for name in names for row in groups[name]]
@@ -108,7 +108,7 @@ def add_class_sheet(workbook,config,fulls,first_data_row=5):
     ws=workbook.create_sheet(SHEET)
     ws.append([MARKER,"合并工作簿，仅供统计审核，不能同步回单班。"])
     ws.append(["课程",text(config.get("course_name")),"范围",text(config.get("class_name"))])
-    ws.append(["班级","名单人数","期末录全人数","统计贡献人数","达成度贡献人数"])
+    ws.append(["班级","名单人数","期末录全人数","期末统计人数","达成度有效人数"])
     for c in class_counts(config,fulls):
         ws.append([c[k] for k in ("class_name","roster","complete","contributing","attainment_contributing")])
     ws.append([])

@@ -122,6 +122,18 @@ class WindowsReviewTest(unittest.TestCase):
         self.assertEqual(len(c.class_rosters),2);self.assertEqual(c.active_class_id,first)
         self.assertEqual(c.combined_notes['reflection'],'合并意见')
 
+    def test_three_classes_and_removal(self):
+        c=self.app;c.apply_config_dict(self.config())
+        c.add_teaching_class('第二班');c.add_teaching_class('第三班')
+        self.assertEqual(len(c.class_rosters),3)
+        with patch('windows_review_ui.messagebox.askyesno',return_value=True),patch('windows_review_ui.messagebox.showerror') as error:
+            c.remove_teaching_class()
+            error.assert_not_called()
+        self.assertEqual(len(c.class_rosters),2)
+        self.assertEqual(c.class_var.get(),'审核测试')
+        self.assertEqual(c.students[1].scores,['2','3','5'])
+        self.assertTrue(list((c.subject_draft_dir()/'移除教学班前').glob('*.json')))
+
     def test_multiclass_question_changes(self):
         from windows_app import StudentRow,QuestionType
         c=self.app;c.apply_config_dict(self.config());first=c.active_class_id
@@ -139,15 +151,85 @@ class WindowsReviewTest(unittest.TestCase):
         c=self.app;c.apply_config_dict(self.config());first=c.active_class_id
         first_scores=copy.deepcopy([s.scores for s in c.students])
         c.add_teaching_class('同步测试班')
-        incoming=self.config();incoming['students']=copy.deepcopy(incoming['students'][:1]);incoming['students'][0]['student_id']='T005'
+        incoming=self.config();incoming['class_name']='同步测试班（模拟学期）';incoming['students']=copy.deepcopy(incoming['students'][:1]);incoming['students'][0]['student_id']='T005'
         c.apply_imported_workbook(incoming)
         self.assertEqual(c.class_var.get(),'同步测试班')
         self.assertEqual(c.students[0].student_id,'T005')
         with self.assertRaises(ValueError):c.apply_imported_workbook(dict(incoming,class_scope='all'))
+        saved=copy.deepcopy(c._build_config(True))
+        for key,bad_value in [('class_name','审核测试'),('class_name','同步测试班（其他学期）'),('course_name','另一门课程')]:
+            wrong=copy.deepcopy(incoming);wrong[key]=bad_value
+            with patch.object(c,'backup_course') as backup:
+                with self.assertRaises(ValueError):c.apply_imported_workbook(wrong)
+                backup.assert_not_called()
+            self.assertEqual(c._build_config(True),saved)
+        # ASCII parentheses from an Excel editor identify the same term.
+        c.apply_imported_workbook(dict(incoming,class_name='同步测试班(模拟学期)'))
         bad=copy.deepcopy(incoming);bad['question_types'][0]['points']='4'
         with self.assertRaises(ValueError):c.apply_imported_workbook(bad)
         c.switch_teaching_class(first)
         self.assertEqual([s.scores for s in c.students],first_scores)
         self.assertEqual(c.students[0].student_id,'T001')
+
+    def test_external_snapshot_keeps_original_multiclass_draft(self):
+        from windows_app import StudentRow
+        c=self.app;c.apply_config_dict(self.config());first=c.active_class_id
+        c.add_teaching_class('原课程第二班');c.students=[StudentRow('T006','模拟学生六','女','83',['1','3','5'])]
+        c.student_count_var.set('1');c.reload_student_table()
+        original_id=c.current_subject_id
+        self.assertTrue(c.save_autosaved_draft())
+        original_path=c.autosave_draft_path();original=json.loads(original_path.read_text())
+        source=Path(self.scratch.name)/'external-course.json'
+        source.write_text(json.dumps(self.config(),ensure_ascii=False),encoding='utf-8')
+        c.apply_config_file(source)
+        self.assertNotEqual(c.current_subject_id,original_id)
+        self.assertEqual(len(c.class_rosters),1)
+        self.assertTrue(c.save_autosaved_draft())
+        retained=json.loads(original_path.read_text())
+        self.assertEqual(retained['class_rosters'],original['class_rosters'])
+        self.assertEqual(len(retained['class_rosters']),2)
+        self.assertEqual(retained['active_class_id'],original['active_class_id'])
+        c.load_subject_draft(original_id)
+        self.assertEqual(len(c.class_rosters),2)
+        self.assertEqual(c.students[0].student_id,'T006')
+        c.switch_teaching_class(first)
+        self.assertEqual(c.students[0].student_id,'T001')
+
+    def test_external_snapshot_stops_on_failed_save_or_combined_output(self):
+        c=self.app;c.apply_config_dict(self.config());c.add_teaching_class('保存失败测试班')
+        original_id=c.current_subject_id;before=copy.deepcopy(c._build_config(True))
+        source=Path(self.scratch.name)/'external-safe.json'
+        source.write_text(json.dumps(self.config(),ensure_ascii=False),encoding='utf-8')
+        with patch.object(c,'save_autosaved_draft',return_value=False):
+            with self.assertRaises(OSError):c.apply_config_file(source)
+        self.assertEqual(c.current_subject_id,original_id)
+        self.assertEqual(c._build_config(True),before)
+        source.write_text(json.dumps(dict(self.config(),class_scope='all'),ensure_ascii=False),encoding='utf-8')
+        with patch.object(c,'save_autosaved_draft') as save:
+            with self.assertRaises(ValueError):c.apply_config_file(source)
+            save.assert_not_called()
+        self.assertEqual(c.current_subject_id,original_id)
+        self.assertEqual(c._build_config(True),before)
+
+    def test_broken_multiclass_draft_does_not_change_active_subject(self):
+        c=self.app;c.apply_config_dict(self.config());c.add_teaching_class('坏档保护测试班')
+        original_id=c.current_subject_id;before=copy.deepcopy(c._build_config(True))
+        self.assertTrue(c.save_autosaved_draft())
+        empty=copy.deepcopy(before);empty['class_rosters']=[]
+        duplicate=copy.deepcopy(before);duplicate['class_rosters'][1]['id']=duplicate['class_rosters'][0]['id']
+        missing_students=copy.deepcopy(before);missing_students['class_rosters'][1]['students']='损坏数据'
+        for index,damaged in enumerate([empty,duplicate,missing_students]):
+            damaged_id=f'broken-multi-{index}'
+            damaged_path=c.autosave_draft_path(damaged_id)
+            damaged_path.write_text(json.dumps(damaged,ensure_ascii=False),encoding='utf-8')
+            original_bytes=damaged_path.read_bytes()
+            with patch('windows_review_ui.messagebox.showerror') as error:
+                c.load_subject_draft(damaged_id);error.assert_called_once()
+            self.assertEqual(c.current_subject_id,original_id)
+            self.assertEqual(c._build_config(True),before)
+            self.assertTrue(c.save_autosaved_draft())
+            self.assertEqual(damaged_path.read_bytes(),original_bytes)
+        saved=json.loads(c.autosave_draft_path(original_id).read_text())
+        self.assertEqual(saved['class_rosters'],before['class_rosters'])
 
 if __name__=='__main__':unittest.main()

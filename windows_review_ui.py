@@ -6,11 +6,12 @@ import math
 import os
 import tempfile
 import uuid
+import unicodedata
 from pathlib import Path
 from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
-from backend_generate import run as run_backend_generation, make_questions, make_groups, invert_groups
+from backend_generate import run as run_backend_generation, safe_filename, make_questions, make_groups, invert_groups
 from statistics_pdf import preview_statistics, SECTIONS
 from student_import_plan import run_payload
 
@@ -279,6 +280,7 @@ class ReviewFeatures:
         return config
 
     def apply_config_dict(self,config,autosave_after_apply=True):
+        self.validate_course_snapshot(config)
         if config.get('class_scope')=='all':
             raise ValueError('合并文件用于统计和归档，请打开分班配置继续录入。')
         self.commit_editors()
@@ -305,7 +307,7 @@ class ReviewFeatures:
         try:
             self.class_rosters=rosters;self.active_class_id=active_id
             self.combined_notes={k:str((config.get('combined_notes') or {}).get(k,'')) for k in self.report_editors}
-            self.report_scope.set('all' if config.get('report_scope')=='all' else 'current')
+            self.report_scope.set('all' if len(rosters)>1 and config.get('report_scope')=='all' else 'current')
             self._notes_owner=active_id
             for key,var in [('course_name',self.course_var),('class_name',self.class_var),('term',self.term_var)]:var.set(str(incoming.get(key) or ''))
             self.question_types=[];self.students=[]
@@ -334,13 +336,18 @@ class ReviewFeatures:
         super().schedule_autosave()
 
     def save_autosaved_draft(self):
+        if self.autosave_job:
+            self.after_cancel(self.autosave_job);self.autosave_job=None
         if self._unreadable_draft:
-            self.save_status.set('原草稿无法读取，请新建科目，原件已保留。');return
+            self.save_status.set('原草稿无法读取，请新建科目，原件已保留。');return False
         try:
             super().save_autosaved_draft()
             self._sync_class_controls()
             self.save_status.set('已自动保存 '+datetime.now().strftime('%H:%M:%S'))
-        except Exception as exc:self.save_status.set('保存失败，请重试。'+str(exc))
+            return True
+        except Exception as exc:
+            self.save_status.set('保存失败，请重试。'+str(exc))
+            return False
 
     def restore_autosaved_draft(self):
         # Invalid files are kept for recovery and must never be overwritten.
@@ -349,7 +356,7 @@ class ReviewFeatures:
         if not path.exists():return
         try:
             config=json.loads(path.read_text(encoding='utf-8'))
-            assert isinstance(config.get('students'),list) and isinstance(config.get('question_types'),list)
+            self.validate_course_snapshot(config)
             self.apply_config_dict(config,autosave_after_apply=False)
         except Exception:self._unreadable_draft=True;self.save_status.set('草稿无法读取，原件已保留。')
 
@@ -366,7 +373,9 @@ class ReviewFeatures:
             config=self._output_config();config['skip_word_report']=True
             if focus in ('score_sheet','docx'):
                 extension='.xlsx' if focus=='score_sheet' else '.docx'
-                path=filedialog.asksaveasfilename(title='保存学生成绩单' if focus=='score_sheet' else '保存课程目标达成度报告',defaultextension=extension,filetypes=[('报告文件','*'+extension)])
+                prefix=safe_filename(config['course_name']+'_'+config['class_name'])
+                name=prefix+('_学生成绩单' if focus=='score_sheet' else '_课程目标达成度报告')+extension
+                path=filedialog.asksaveasfilename(initialfile=name,title='保存学生成绩单' if focus=='score_sheet' else '保存课程目标达成度报告',defaultextension=extension,filetypes=[('报告文件','*'+extension)])
                 if not path:return
                 config['score_output_path' if focus=='score_sheet' else 'report_output_path']=str(Path(path).resolve())
             else:config['skip_word_report']=True
@@ -467,6 +476,15 @@ class ReviewFeatures:
         self.commit_editors();self._capture_class_state()
         incoming_types=[QuestionType(str(t['name']),int(t['count']),str(t['points'])) for t in data.get('question_types',[])]
         if len(self.class_rosters)>1:
+            def normalized(value):return unicodedata.normalize('NFKC',str(value or '')).strip()
+            if normalized(data.get('course_name'))!=normalized(self.course_var.get()):
+                raise ValueError('同步工作簿的课程名称与当前课程不一致，未导入成绩。')
+            class_name=self.class_var.get().strip()
+            term=self.term_var.get().strip()
+            allowed_names={normalized(class_name)}
+            if term:allowed_names.add(normalized(class_name+'（'+term+'）'))
+            if normalized(data.get('class_name')) not in allowed_names:
+                raise ValueError('同步工作簿的教学班与当前教学班不一致。请先切换到该班，再同步成绩。')
             current=[(t.name,t.count,parse_points(t.points,t.count)) for t in self.question_types]
             received=[(t.name,t.count,parse_points(t.points,t.count)) for t in incoming_types]
             if current!=received:raise ValueError('同步工作簿的题型或分值与共用试卷不同。请先在 App 中调整题型，再同步各班成绩。')
@@ -511,17 +529,101 @@ class ReviewFeatures:
         ttk.Button(frame,text='应用分值',command=apply).pack(side='right',padx=5)
         ttk.Button(frame,text='取消',command=dialog.destroy).pack(side='right')
 
+    def apply_config_file(self,path):
+        path=Path(path)
+        config=json.loads(path.read_text(encoding='utf-8'))
+        self.validate_course_snapshot(config)
+        if config.get('class_scope')=='all':
+            raise ValueError('合并文件用于统计和归档，请从科目列表打开原课程，按教学班分别录入。')
+        self.commit_editors()
+        previous_id=self.current_subject_id
+        previous_config=self._build_config(True)
+        previous_record=self.current_course_record
+        previous_unreadable=self._unreadable_draft
+        if len(self.class_rosters)>1:
+            if not self.save_autosaved_draft():
+                raise OSError('当前多教学班课程尚未成功保存，已停止打开其他课程。')
+            self.current_subject_id='subject-'+str(uuid.uuid4())
+            self._unreadable_draft=False
+        try:
+            self.apply_config_dict(config,autosave_after_apply=False)
+        except Exception:
+            self.current_subject_id=previous_id
+            self._unreadable_draft=previous_unreadable
+            self.apply_config_dict(previous_config,autosave_after_apply=False)
+            self.current_course_record=previous_record
+            self.update_subject_combo();self.update_course_archive_text()
+            raise
+        course_dir=str(path.parent)
+        self.current_course_record=CourseRecord(
+            course_name=self.course_var.get(),class_name=self.class_var.get(),term=self.term_var.get(),
+            course_dir=course_dir,config_path=str(path),xlsx_path=str(config.get('last_xlsx_path') or ''),
+            docx_path=str(config.get('last_docx_path') or ''),updated_at=datetime.now().isoformat(timespec='seconds'))
+        self.recent_course_records=[r for r in self.recent_course_records if r.course_dir!=course_dir]
+        self.recent_course_records.insert(0,self.current_course_record)
+        self.save_course_index();self.update_course_archive_text();self.schedule_autosave()
+
+    def validate_course_snapshot(self,config):
+        if not isinstance(config,dict) or not isinstance(config.get('students'),list) or not isinstance(config.get('question_types'),list):
+            raise ValueError('课程配置缺少完整的学生或题型列表。')
+        names=set()
+        question_count=0
+        for kind in config['question_types']:
+            if not isinstance(kind,dict):raise ValueError('题型记录格式不正确。')
+            name=str(kind.get('name') or '').strip()
+            count=int(kind.get('count',0))
+            if not name or name in names or count<0:raise ValueError('题型名称或题数不正确。')
+            names.add(name);question_count+=count
+            parse_points(str(kind.get('points','')),count)
+        def validate_students(rows):
+            if not isinstance(rows,list):raise ValueError('教学班学生列表不完整。')
+            for row in rows:
+                if not isinstance(row,dict) or not isinstance(row.get('scores',[]),list):raise ValueError('学生成绩记录格式不正确。')
+                if len(row.get('scores',[]))>question_count:
+                    raise ValueError('学生成绩列数超过试题数量，请核对原配置。')
+        validate_students(config['students'])
+        for field in ['report_info','combined_notes']:
+            if field in config and not isinstance(config[field],dict):raise ValueError('报告意见格式不正确。')
+        for field in ['target_points','knowledge_points']:
+            if field in config and (not isinstance(config[field],list) or any(not isinstance(g,dict) for g in config[field])):
+                raise ValueError('课程目标或知识点记录格式不正确。')
+        if 'class_rosters' in config:
+            rosters=config['class_rosters']
+            if not isinstance(rosters,list) or not rosters:raise ValueError('教学班列表为空或格式不正确。')
+            ids=set()
+            for roster in rosters:
+                if not isinstance(roster,dict):raise ValueError('教学班记录格式不正确。')
+                identity=roster.get('id')
+                if not isinstance(identity,str) or not identity.strip() or identity in ids:
+                    raise ValueError('教学班标识为空或重复。')
+                ids.add(identity);validate_students(roster.get('students'))
+                if 'report_notes' in roster and not isinstance(roster['report_notes'],dict):raise ValueError('教学班报告意见格式不正确。')
+            if config.get('active_class_id') and config['active_class_id'] not in ids:
+                raise ValueError('当前教学班标识未出现在班级列表中。')
+
     def load_subject_draft(self,subject_id):
         path=self.autosave_draft_path(subject_id)
         try:
             config=json.loads(path.read_text(encoding='utf-8'))
-            if not isinstance(config.get('students'),list) or not isinstance(config.get('question_types'),list):raise ValueError('科目数据不完整。')
-            # Validate all question maxima before changing the active subject.
-            for kind in config['question_types']:parse_points(str(kind.get('points','')),int(kind.get('count',0)))
+            self.validate_course_snapshot(config)
+            if config.get('class_scope')=='all':raise ValueError('合并输出快照不能作为单班草稿载入。')
         except Exception as exc:
             self.update_subject_combo();messagebox.showerror('科目未打开',str(exc));return
+        self.commit_editors()
+        previous_id=self.current_subject_id
+        previous_config=self._build_config(True)
+        previous_record=self.current_course_record
+        previous_unreadable=self._unreadable_draft
+        if subject_id!=previous_id and not self._unreadable_draft and not self.save_autosaved_draft():
+            self.update_subject_combo();messagebox.showerror('科目未打开','当前科目尚未保存，请重试保存后再切换。');return
         self.current_subject_id=subject_id;self._unreadable_draft=False
-        self.apply_config_dict(config,autosave_after_apply=False)
+        try:self.apply_config_dict(config,autosave_after_apply=False)
+        except Exception as exc:
+            self.current_subject_id=previous_id;self._unreadable_draft=previous_unreadable
+            self.apply_config_dict(previous_config,autosave_after_apply=False)
+            self.current_course_record=previous_record
+            self.update_subject_combo();self.update_course_archive_text()
+            messagebox.showerror('科目未打开',str(exc));return
         self.current_course_record=None;self.update_course_archive_text();self.update_subject_combo()
 
     def create_new_subject(self):
@@ -565,9 +667,11 @@ class ReviewFeatures:
         self.class_combo=ttk.Combobox(frame,state='readonly',width=28)
         self.class_combo.pack(side='left',padx=(0,8));self.class_combo.bind('<<ComboboxSelected>>',self.class_selected)
         ttk.Button(frame,text='新增教学班',command=self.add_teaching_class).pack(side='left',padx=(0,14))
+        ttk.Button(frame,text='移除当前班',command=self.remove_teaching_class).pack(side='left',padx=(0,5))
         ttk.Label(frame,text='统计与报告范围').pack(side='left',padx=(8,6))
         ttk.Radiobutton(frame,text='当前班',value='current',variable=self.report_scope,command=self.report_scope_changed).pack(side='left')
-        ttk.Radiobutton(frame,text='全部班级',value='all',variable=self.report_scope,command=self.report_scope_changed).pack(side='left')
+        self.merge_radio=ttk.Radiobutton(frame,text='全部合并',value='all',variable=self.report_scope,command=self.report_scope_changed)
+        self.merge_radio.pack(side='left')
         ttk.Label(frame,text='录入和 Excel 同步只作用于当前班',foreground='#666666').pack(side='right')
         self._sync_class_controls()
 
@@ -575,6 +679,7 @@ class ReviewFeatures:
         if not hasattr(self,'class_combo'):return
         names=[r['class_name'] or '未命名教学班' for r in self.class_rosters]
         self.class_combo['values']=names
+        self.merge_radio.configure(state='normal' if len(names)>1 else 'disabled')
         self.class_combo.current(next(i for i,r in enumerate(self.class_rosters) if r['id']==self.active_class_id))
         self.scope_label.set('统计与报告范围　'+('全部教学班（'+'、'.join(names)+'）' if self.report_scope.get()=='all' else '当前班（'+(self.class_var.get() or '未命名教学班')+'）'))
 
@@ -585,10 +690,13 @@ class ReviewFeatures:
     def switch_teaching_class(self,class_id):
         if class_id==self.active_class_id:return
         if not any(r['id']==class_id for r in self.class_rosters):raise ValueError('未找到该教学班。')
-        self.commit_editors();self._capture_class_state();self.save_autosaved_draft()
+        self.commit_editors();self._capture_class_state()
+        if not self.save_autosaved_draft():
+            self._sync_class_controls()
+            messagebox.showerror('教学班未切换',self.save_status.get());return
         self._loading_classes=True;previous=self.restoring_autosave;self.restoring_autosave=True
         try:
-            self.active_class_id=class_id
+            self.active_class_id=class_id;self.report_scope.set('current')
             active=self._active_class();self.class_var.set(active['class_name'])
             self.students=self._students_from_rows(active['students'])
             self.student_count_var.set(str(len(self.students)))
@@ -600,13 +708,42 @@ class ReviewFeatures:
 
     def add_teaching_class(self,name=None):
         self.commit_editors();self._capture_class_state()
+        if not self.class_var.get().strip():
+            messagebox.showinfo('请先填写当前教学班名称','请在基本设置中填写当前教学班名称，再新增教学班。');return
         if name is None:name=simpledialog.askstring('新增教学班','填写新教学班名称，共用本课程的题型、目标和成绩权重。',parent=self)
         if name is None:return
         name=str(name).strip()
         if not name or any(r['class_name'].strip()==name for r in self.class_rosters):
             messagebox.showerror('教学班未创建','名称不能为空，也不能与本课程的已有教学班重名。');return
         roster=dict(id=str(uuid.uuid4()),class_name=name,students=[],report_notes={})
-        self.class_rosters.append(roster);self.switch_teaching_class(roster['id'])
+        if not self.save_autosaved_draft():
+            messagebox.showerror('未新增教学班',self.save_status.get());return
+        self.class_rosters.append(roster)
+        self.switch_teaching_class(roster['id'])
+        if self.active_class_id==roster['id']:
+            self.combined_notes={};self.save_autosaved_draft()
+        else:
+            self.class_rosters.pop();self._sync_class_controls()
+
+    def remove_teaching_class(self):
+        if len(self.class_rosters)<2:
+            messagebox.showinfo('移除教学班','每个科目至少保留一个教学班。');return
+        self.commit_editors();self._capture_class_state()
+        name=self._active_class()['class_name']
+        if not messagebox.askyesno('移除当前班',f'先备份整门课，再移除“{name}”及其成绩。其他班的成绩保留，合并意见需重新填写。是否继续？',default='no'):return
+        if not self.save_autosaved_draft():
+            messagebox.showerror('移除已停止',self.save_status.get());return
+        backup=self._build_config(True)
+        try:
+            self.backup_course('移除教学班前')
+            config=copy.deepcopy(backup)
+            groups=[r for r in config['class_rosters'] if r['id']!=self.active_class_id]
+            config.update(class_rosters=groups,active_class_id=groups[0]['id'],combined_notes={},report_scope='current')
+            self.apply_config_dict(config,autosave_after_apply=False)
+            if not self.save_autosaved_draft():raise OSError(self.save_status.get())
+        except Exception as exc:
+            self.apply_config_dict(backup,autosave_after_apply=False)
+            messagebox.showerror('教学班未移除',str(exc))
 
     def report_scope_changed(self):
         self.commit_editors();self._capture_class_state()
@@ -622,7 +759,8 @@ class ReviewFeatures:
             if any(not name for name in names) or len(set(names))!=len(names):
                 raise ValueError('合并统计前，请给每个教学班填写不同且非空的名称。')
             config['class_scope']='all';config['class_names']=names
-            config['class_name']='合并（'+'、'.join(names)+'）'
+            label='、'.join(names)
+            config['class_name']='合并（'+(label if len(label)<=38 else f'{len(names)} 个教学班')+'）'
             config['students']=[dict(copy.deepcopy(student),class_name=roster['class_name']) for roster in self.class_rosters for student in roster['students']]
             config['student_count']=len(config['students'])
             config['report_info'].update({k:self.combined_notes.get(k,'') for k in self.report_editors})
@@ -632,4 +770,4 @@ class ReviewFeatures:
         return config
 
 # The shared model is imported after the mixin so either module can be imported first.
-from windows_app import StudentRow, QuestionType, GroupItem, EditableTreeview, parse_points, clean_number, expanded_question_ids
+from windows_app import StudentRow, QuestionType, GroupItem, CourseRecord, EditableTreeview, parse_points, clean_number, expanded_question_ids

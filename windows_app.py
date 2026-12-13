@@ -1229,6 +1229,8 @@ class GradeWindowsApp(tk.Tk):
         course = str((config or {}).get("course_name") or self.course_var.get()).strip()
         klass = str((config or {}).get("class_name") or self.class_var.get()).strip()
         term = str((config or {}).get("term") or self.term_var.get()).strip()
+        count = len((config or {}).get("class_rosters", getattr(self,"class_rosters",[])))
+        if count > 1: klass = f"{count} 个教学班"
         parts = [value for value in [course, klass, term] if value]
         return " - ".join(parts) if parts else "未命名科目"
 
@@ -1277,7 +1279,7 @@ class GradeWindowsApp(tk.Tk):
         name = self.subject_display_name()
         confirmed = messagebox.askyesno(
             "删除当前科目",
-            f"仅删除本地草稿：{name}。\n\n已导出的 Excel、Word、PDF 和课程文件夹不会删除。\n\n是否删除？",
+            f"将删除科目“{name}”及其全部教学班的本地草稿。\n\n已导出的 Excel、Word、PDF 和课程文件夹不会删除。\n\n是否删除？",
         )
         if not confirmed:
             return

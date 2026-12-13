@@ -1100,9 +1100,38 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             ["id":group.id,"class_name":group.name,"students":groupRows(group.rows),"report_notes":group.notes]
         }
         config["active_class_id"] = activeClassID
+        if combined, let current = all.first(where: { $0.id == activeClassID }) {
+            var info = reportInfo()
+            for key in reportEditors.keys { info[key] = current.notes[key] ?? "" }
+            config["report_info"] = info
+        }
         config["report_scope"] = combined ? "all" : "current"
         config["combined_notes"] = combined ? visibleNotes : combinedNotes
         return config
+    }
+    func hasValidRosters(_ config: [String:Any]) -> Bool {
+        guard let raw = config["class_rosters"] else { return true }
+        guard let groups = raw as? [[String:Any]], !groups.isEmpty,
+              let active = config["active_class_id"] as? String,
+              let types = config["question_types"] as? [[String:Any]] else { return false }
+        var questionCount = 0
+        for item in types {
+            guard let count = item["count"] as? Int, count > 0,
+                  let label = item["name"] as? String, !label.isEmpty,
+                  count <= Int.max - questionCount else {return false}
+            questionCount += count
+        }
+        var ids = Set<String>()
+        for group in groups {
+            guard let id = group["id"] as? String, !id.isEmpty, ids.insert(id).inserted,
+                  group["class_name"] is String, let members = group["students"] as? [[String:Any]],
+                  group["report_notes"] == nil || group["report_notes"] is [String:String] else { return false }
+            for member in members {
+                guard let scores = member["scores"] as? [String], scores.count == questionCount,
+                      ["name","student_id","gender","usual"].allSatisfy({member[$0] == nil || member[$0] is String}) else { return false }
+            }
+        }
+        return ids.contains(active) && (config["combined_notes"] == nil || config["combined_notes"] is [String:String])
     }
     func restoreClasses(_ config: [String: Any]) {
         combined = false
@@ -3246,7 +3275,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     func applyClassWorkbook(_ data: [String:Any]) throws {
         guard !combined else { throw generationError("请先选择“当前班”，再同步该班的独立工作簿。") }
         let label = (data["class_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (label == teachingClassName || label == "\(teachingClassName)（\(termField.stringValue)）"),
+        guard (label == teachingClassName || label == "\(teachingClassName)（\(termField.stringValue)）" || label == "\(teachingClassName)(\(termField.stringValue))"),
               data["course_name"] as? String == courseField.stringValue else {
             throw generationError("课程或班级与当前班不符。请选择当前班级的工作簿。")
         }
@@ -3575,7 +3604,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             updateSubjectPopup()
         }
         let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
-        saveStatusLabel.stringValue = saved ? "已自动保存 \(time)" : "自动保存失败，请点击“保存当前科目”重试"
+        saveStatusLabel.stringValue = saved ? "已自动保存 \(time)" : "保存失败，请点击“保存”重试"
     }
 
     func flushAndSaveCurrentSubject(reason: String) {
@@ -3599,10 +3628,17 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         if currentSubjectID == "default", let first = subjectDrafts.first {
             currentSubjectID = first.id
         }
+        #if !REVIEW_BUILD
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--open-subject"), i+1 < args.count,
+           subjectDrafts.contains(where: { $0.id == args[i+1] }) {
+            currentSubjectID = args[i+1]
+        }
+        #endif
         let url = autosaveDraftURL()
         guard let data = try? Data(contentsOf: url),
               let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              config["students"] is [[String: Any]], config["question_types"] is [[String: Any]] else {
+              config["students"] is [[String: Any]], config["question_types"] is [[String: Any]], hasValidRosters(config) else {
             if FileManager.default.fileExists(atPath: url.path) || subjectDrafts.contains(where: { $0.id == currentSubjectID }) {
                 unreadableDraftID = currentSubjectID
                 saveStatusLabel.stringValue = "原草稿无法读取，已保留原件。请打开其他科目或新建科目。"
@@ -3670,7 +3706,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let course = (config?["course_name"] as? String ?? courseField.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
         let klass = (config?["class_name"] as? String ?? classField.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
         let term = (config?["term"] as? String ?? termField.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = [course, klass, term].filter { !$0.isEmpty }
+        let count = (config?["class_rosters"] as? [[String:Any]])?.count ?? (config == nil ? liveClasses.count : 1)
+        let parts = [course, count > 1 ? "\(count) 个教学班" : klass, term].filter { !$0.isEmpty }
         return parts.isEmpty ? "未命名科目" : parts.joined(separator: " - ")
     }
 
@@ -3731,12 +3768,13 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     @objc func deleteCurrentSubject() {
         let alert = NSAlert()
-        alert.messageText = "删除当前科目？"
+        alert.messageText = classRosters.count > 1 ? "删除当前科目和全部 \(classRosters.count) 个教学班？" : "删除当前科目？"
         alert.informativeText = "将删除本课程及其全部教学班的本地草稿：\(subjectDisplayName())。\n\n已导出的 Excel、Word、PDF 和课程文件夹不会删除。"
-        alert.addButton(withTitle: "删除")
         alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
+        alert.addButton(withTitle: "删除")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        autosaveWorkItem?.cancel()
+        autosaveWorkItem = nil
         let draftURL = autosaveDraftURL()
         do {
             if FileManager.default.fileExists(atPath: draftURL.path) {
@@ -3758,7 +3796,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let url = autosaveDraftURL(subjectID: id)
         guard let data = try? Data(contentsOf: url),
               let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              config["students"] is [[String: Any]], config["question_types"] is [[String: Any]] else {
+              config["students"] is [[String: Any]], config["question_types"] is [[String: Any]], hasValidRosters(config) else {
             updateSubjectPopup()
             showAlert("科目未打开", "该科目的草稿无法读取，原文件已保留。请从课程备份恢复，或新建科目继续录入。")
             return
@@ -3925,7 +3963,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
 
     func applyConfigFile(_ url: URL) throws {
         let data = try Data(contentsOf: url)
-        guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any], hasValidRosters(config) else {
             throw generationError("课程配置文件格式不正确。")
         }
         if config["class_scope"] as? String == "all" {

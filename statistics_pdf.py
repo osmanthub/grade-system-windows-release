@@ -369,7 +369,7 @@ def preview_statistics(config: dict) -> dict:
             add_chunks(key,title,rows,values,"平均得分率")
     counts=class_counts(config,[q[2] for q in questions])
     if counts:
-        scope_rows=[(c["class_name"],f"名单 {c['roster']} 人，期末录全 {c['complete']} 人，统计贡献 {c['contributing']} 人") for c in counts]+[("合并计算口径","逐人汇总原始成绩，按学生人数贡献计算。")]
+        scope_rows=[(c["class_name"],f"名单 {c['roster']} 人，期末录全 {c['complete']} 人，可计算达成度 {c['attainment_contributing']} 人") for c in counts]+[("合并计算口径","期末统计只计入各题已录全的学生。计算达成度时，若平时成绩有权重，还须录全平时成绩。每人计一次。")]
         for i in range(0,len(scope_rows),12):
             pages.insert(i//12,Page("class_scope","合并班级与统计范围"+(f"（{i//12+1}）" if len(scope_rows)>12 else ""),scope_rows[i:i+12]))
         if any(c['attainment_contributing']!=c['roster'] for c in counts):
