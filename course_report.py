@@ -16,6 +16,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, Mm, RGBColor
 
+from class_scope import prepare_config, is_merged
+
 from generate_course_attainment_report import m_math, m_text, m_frac, m_sum, m_sub
 
 TEACHER_FIELDS = (
@@ -68,7 +70,7 @@ def records_for_report(config, questions, usual_weight):
             raise ValueError(f'第 {i} 行成绩列数多于试题数量。')
         marks=[number(scores[j] if j<len(scores) else None,f'第 {i} 行 Q{j+1} 得分',q['full']) for j,q in enumerate(questions)]
         u=number(usual,f'第 {i} 行平时成绩',100) if usual or usual_weight else None
-        students.append(dict(student_id=sid,name=name,gender=clean(student.get('gender')),usual=u,scores=marks))
+        students.append(dict(student_id=sid,name=name,gender=clean(student.get('gender')),usual=u,scores=marks,class_name=clean(student.get('class_name'))))
     if not students:
         raise ValueError('请先录入学生及成绩。')
     return students
@@ -89,6 +91,7 @@ class Report:
     attainment: Dec
 
 def analyze(config,questions,knowledge,targets):
+    config=prepare_config(config)
     info={k:clean(v) for k,v in (config.get('report_info') or {}).items()}
     cut=number(info.get('threshold','0.650'),'达成标准',1)
     A=number(config.get('usual_weight',0.3),'平时权重',1)
@@ -221,6 +224,7 @@ def render(report):
     WIDTH=166
     config=report.config
     info=report.info
+    merged=is_merged(config)
     records=report.students
     n=len(records)
     qs=report.questions
@@ -405,6 +409,36 @@ def render(report):
         note('目标权重取各题组满分占全卷满分的比例。综合达成度为各目标达成度的加权平均值。')
         body(f'按设定标准 {cut_label}，本课程综合达成度为 {D:.3f}，判定为'+('达标。' if D>=cut else '未达标。'),6,size=11.5,h=19)
 
+    def class_comparison():
+        if not merged:return
+        title('各班与合并达成度对照',f'{course}     {term}',new=True)
+        body('合并结果由所选班级的学生原始成绩逐人汇总计算。每名学生在合并样本中计一次，班级人数不同时按学生人数贡献计算。')
+        note('本表仅纳入姓名或学号已填写、期末成绩及有权重的平时成绩已录全的学生。无身份的成绩、重复学号和空班须先核对。')
+        cohorts=[(name,[r for r in records if r['class_name']==name]) for name in config['class_names']]+[('全部班级合并',records)]
+        t=table([45,18,23,26,27,27],len(cohorts)+1)
+        setrow(t,0,['班级','名单人数','贡献人数','平时均分','期末均分','综合达成度'],'lrrrrr',24,9.5,True,line=5)
+        for row,(name,members) in enumerate(cohorts,1):
+            count=len(members)
+            u=sum((r['usual'] or Dec(0) for r in members),Dec(0))
+            f=sum((sum(r['scores']) for r in members),Dec(0))
+            d=(A*u*M+B*f*100)/(100*count*M)
+            setrow(t,row,[name,count,count,f'{u/count:.2f}' if all(r['usual'] is not None for r in members) else '—',f'{f/count:.2f}',f'{d:.3f}'],'lrrrrr',25,10,heavy=(5,))
+        note('贡献人数为该班实际纳入本报告计算的学生数。合并达成度等于各班达成度按贡献人数加权后的结果，所有班级使用同一试题、权重和目标映射。')
+        section('对照','各班分目标达成度',16)
+        t=table([45,51,20,24,26],len(cohorts)*len(groups)+1)
+        setrow(t,0,['班级','课程目标','题组满分','期末均分','达成度'],'llrrr',23,9.5,True,line=5)
+        row=1
+        for name,members in cohorts:
+            count=len(members)
+            u=sum((r['usual'] or Dec(0) for r in members),Dec(0))
+            for i,caption,m,*_ in groups:
+                indices=[j for j,q in enumerate(qs) if q['g']==i]
+                score=sum((sum(r['scores'][j] for j in indices) for r in members),Dec(0))
+                d=(A*u*m+B*score*100)/(100*count*m)
+                setrow(t,row,[name,f'{i}  {caption}',num(m),f'{score/count:.2f}',f'{d:.3f}'],'llrrr',23,9.5,heavy=(4,))
+                row+=1
+        t.rows[0]._tr.get_or_add_trPr().append(el('tblHeader'))
+
     def distribution_page():
         title('平时、期末与总评成绩', f'{course}      {cohort}      统计人数  {n} 人', True)
         section('04','班级成绩概况',0)
@@ -574,11 +608,13 @@ def render(report):
             run(p,f'\t{course}    {cohort}    {term}    {n} 人',8.5,False,HEI)
             fixed=[7,18,12,7,9,9,11]
             if len(block)<=12:fixed=[8,23,18,9,13,13,14]
+            if merged:fixed=fixed+[18]
+            first_question=len(fixed)
             widths=fixed+[(190-sum(fixed))/len(block)]*len(block)
             t=table(widths,n+3,8,8,0)
-            spans=[(0,3,'学生信息'),(4,6,'课程成绩')]
-            for j,q in enumerate(block,7):
-                if j>7 and block[j-8]['kind']==q['kind']:
+            spans=[(0,3,'学生信息'),(4,6,'课程成绩')]+([(7,7,'班级')] if merged else [])
+            for j,q in enumerate(block,first_question):
+                if j>first_question and block[j-first_question-1]['kind']==q['kind']:
                     left,_,label=spans[-1];spans[-1]=(left,j,label)
                 else:spans.append((j,j,q['kind']))
             dividers={right for _,right,_ in spans[:-1]}
@@ -592,23 +628,24 @@ def render(report):
                     for left,right,label in reversed(spans):
                         c=cells[left] if left==right else cells[left].merge(cells[right])
                         c.width=Mm(sum(widths[left:right+1]))
-                        if left>=7 and right-left>=3:
-                            pts={q['full'] for q in block[left-7:right-6]}
+                        if left>=first_question and right-left>=3:
+                            pts={q['full'] for q in block[left-first_question:right-first_question+1]}
                             if len(pts)==1:label+=f'（每题 {num(pts.pop())} 分）'
                         # A single narrow column uses a smaller header, otherwise let long labels wrap.
                         fill(c,label,6 if left==right and widths[left]<8 else 7,10,True,3,right in dividers)
                     continue
                 if i==1:
-                    vals=['序号','学号','姓名','性别','平时','期末','总评']+['Q'+str(q['num']) for q in block]
+                    vals=['序号','学号','姓名','性别','平时','期末','总评']+(['班级'] if merged else [])+['Q'+str(q['num']) for q in block]
                 elif i==n+2:
-                    vals=['','班级均分','','',f'{U:.2f}' if all(r['usual'] is not None for r in records) else '—',f'{F:.2f}',f'{sum(totals)/n:.2f}']+[f"{q['total']/n:.2f}" for q in block]
+                    vals=['','班级均分','','',f'{U:.2f}' if all(r['usual'] is not None for r in records) else '—',f'{F:.2f}',f'{sum(totals)/n:.2f}']+(['合并均分'] if merged else [])+[f"{q['total']/n:.2f}" for q in block]
                 else:
                     r=records[i-2]
-                    vals=[i-1,r['student_id'],r['name'],r['gender'],num(r['usual']) if r['usual'] is not None else '—',num(finals[i-2]),num(totals[i-2])]+[num(x) for x in r['scores'][start_col:start_col+len(block)]]
+                    vals=[i-1,r['student_id'],r['name'],r['gender'],num(r['usual']) if r['usual'] is not None else '—',num(finals[i-2]),num(totals[i-2])]+([r['class_name']] if merged else [])+[num(x) for x in r['scores'][start_col:start_col+len(block)]]
                 for j,(cell,val) in enumerate(zip(row.cells,vals)):
                     size=7 if i==1 else (6.5 if i==n+2 else (7 if j in (1,2,3) else (7.5 if compact else 8)))
                     if j==1 and len(str(val))>11: size=6
-                    if j>=7 and len(str(val))>4: size=6
+                    if j>=first_question and len(str(val))>4: size=6
+                    if merged and j==7:size=6.5
                     fill(cell,val,size,10 if i==1 else (9 if i==n+2 else (8.2 if compact else 10)),i==1 or j==6,6 if i==1 else (4 if i==n+1 else (3 if (i-1)%5==0 else 0)),j in dividers)
             p=fmt(doc.add_paragraph(),10,3,0)
             run(p,f'单位为分。期末成绩为全卷各题得分之和，总评成绩为平时成绩 × {pct(A)} ＋ 期末成绩 × {pct(B)}。',7.5,False,HEI)
@@ -671,6 +708,7 @@ def render(report):
 
     start()
     overview()
+    class_comparison()
     distribution_page()
     questions_page(report.knowledge)
     goals_page()

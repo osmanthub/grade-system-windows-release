@@ -38,8 +38,13 @@ def parts(path):
             result[name]=sha(data)
         return result
 
-def probe(folder,exe=None):
+def probe(folder,exe=None,merged=False):
     cfg=fixture(folder)
+    if merged:
+        names=["模拟甲班","模拟乙班"]
+        cfg.update(class_scope="all",class_names=names,class_name="合并（模拟甲班、模拟乙班）")
+        for i, row in enumerate(cfg["students"]):
+            row["class_name"]=names[int(i>=16)]
     request=folder/'config.json'
     def invoke(mode,value):
         if mode == 'import':
@@ -61,24 +66,27 @@ def probe(folder,exe=None):
         assert r['ok'],r.get('error')
         path=Path(r['docx_path'] if key=='word' else r['xlsx_path'])
         out[key]=parts(path)
-        if key=='workbook':
+        if key=='workbook' and not merged:
             restored=invoke('import',path)['students']
             assert len(restored)==len(cfg['students'])
             for x,y in zip(restored,cfg['students']):
                 assert all(x[k]==y[k] for k in ['name','student_id','gender','usual'])
                 assert list(map(float,x['scores']))==list(map(float,y['scores']))
     stats=invoke('statistics',cfg)
-    assert stats['exportable'] and stats['complete']==60 and len(stats['titles'])==8
+    assert stats['exportable'] and stats['complete']==60 and len(stats['titles'])==(9 if merged else 8)
     pdf=base64.b64decode(stats['pdf'])
     (folder/'preview.pdf').write_bytes(pdf)
     out['pdf']=sha(pdf)
     out['summary']={k:stats[k] for k in ('titles','roster','complete','usual','exam','total')}
     out['source']={f.name:sha(f.read_bytes().replace(b'\r\n',b'\n')) for f in map(lambda name:Path(__file__).resolve().parents[1]/name,[
-        'grade_workbook.py','backend_generate.py','course_report.py','score_sheet.py','workbook_layout.py','statistics_pdf.py','assets/ReviewSans.ttf'])}
+        'class_scope.py','grade_workbook.py','backend_generate.py','course_report.py','score_sheet.py','workbook_layout.py','statistics_pdf.py','assets/ReviewSans.ttf'])}
     return out
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         result=probe(Path(tmp),Path(sys.argv[2]) if len(sys.argv)>2 else None)
+    with tempfile.TemporaryDirectory() as tmp:
+        result['combined']=probe(Path(tmp),Path(sys.argv[2]) if len(sys.argv)>2 else None,True)
     Path(sys.argv[1]).write_text(json.dumps(result,sort_keys=True,ensure_ascii=False,indent=2),encoding='utf-8')
     print("60 students / 1260 scores roundtrip OK. 8 PDF pages.",result['pdf'])
+    print("Merged 16 + 44 students. 9 PDF pages.",result["combined"]["pdf"])

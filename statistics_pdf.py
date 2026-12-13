@@ -15,6 +15,7 @@ import statistics
 import sys
 
 from grade_workbook import parse_points_text
+from class_scope import prepare_config, is_merged, class_counts
 
 SECTIONS = {
     "overview": "总体成绩统计",
@@ -138,7 +139,7 @@ def _render(pages, config, missing):
     pdf = canvas.Canvas(output, pagesize=(WIDTH, HEIGHT), pageCompression=1, invariant=1)
     pdf.setTitle("学生成绩统计报告")
     pdf.setAuthor("")
-    pdf.setCreator("学生一体化成绩系统 2.2.4")
+    pdf.setCreator("学生一体化成绩系统 2.3.0")
     font = _font()
     generated = str(config.get("generated_at") or datetime.now().strftime("%Y-%m-%d %H:%M"))
 
@@ -248,6 +249,7 @@ def preview_statistics(config: dict) -> dict:
     Empty selection and missing exams return a readable state, not a stale PDF.
     ``pages`` is extra plain metadata useful for numerical consistency checks.
     """
+    config = prepare_config(config)
     roster = [s for s in config.get("students", []) if str(s.get("student_id", "")).strip() or str(s.get("name", "")).strip()]
     output = dict(pdf=b"", titles=[], roster=len(roster), complete=0, usual="待录全", exam="待录全", total="待录全", message="", exportable=False, pages=[])
     if not roster:
@@ -271,6 +273,7 @@ def preview_statistics(config: dict) -> dict:
         if len(values)==len(questions) and all(value is not None and 0<=value<=q[2] for value, q in zip(values, questions)):
             complete.append((student, values))
     output["complete"] = len(complete)
+    output["class_counts"] = class_counts(config,[q[2] for q in questions])
     missing = len(roster)-len(complete)
     if not complete:
         output["message"] = "尚无完整的期末成绩。请核对空白、非数字或超出满分的题目。"
@@ -364,6 +367,15 @@ def preview_statistics(config: dict) -> dict:
                 rows.append((name,f"{labels}　得分率 {rate:.2f}%"))
                 values.append((name,rate))
             add_chunks(key,title,rows,values,"平均得分率")
+    counts=class_counts(config,[q[2] for q in questions])
+    if counts:
+        scope_rows=[(c["class_name"],f"名单 {c['roster']} 人，期末录全 {c['complete']} 人，统计贡献 {c['contributing']} 人") for c in counts]+[("合并计算口径","逐人汇总原始成绩，按学生人数贡献计算。")]
+        for i in range(0,len(scope_rows),12):
+            pages.insert(i//12,Page("class_scope","合并班级与统计范围"+(f"（{i//12+1}）" if len(scope_rows)>12 else ""),scope_rows[i:i+12]))
+        if any(c['attainment_contributing']!=c['roster'] for c in counts):
+            missing=max(missing,sum(c['roster']-c['attainment_contributing'] for c in counts))
+            output['message']="合并范围中仍有期末或有权重的平时成绩未录全，请逐班核对后导出。"
+    output['class_counts']=counts
     output.update(pdf=_render(pages,config,missing), titles=[p.title for p in pages], exportable=missing==0, pages=[dict(section=p.key, title=p.title, rows=p.rows, bars=p.bars or []) for p in pages])
     if not missing and len(chosen)>len(selected):
         output["message"] = "未设置的题组已略过。"

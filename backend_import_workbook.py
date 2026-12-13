@@ -86,6 +86,10 @@ def join_range(qids: list[str]) -> str:
 
 def read_workbook(path: Path) -> dict:
     wb = load_workbook(path, data_only=False)
+    from class_scope import MARKER, SHEET
+    if SHEET in wb.sheetnames or any(ws.cell(1,1).value==MARKER for ws in wb.worksheets):
+        wb.close()
+        raise ValueError("这是多班合并统计工作簿，不能同步回单班。请逐班打开原始工作簿修改成绩。")
     values_wb = load_workbook(path, data_only=True, read_only=True)
     try:
         for sheet in ("参数设置", "题目设置", "成绩录入"):

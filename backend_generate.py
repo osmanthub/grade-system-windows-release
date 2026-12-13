@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from openpyxl import load_workbook
+from class_scope import prepare_config, is_merged, require_complete, add_class_sheet
 
 from generate_course_attainment_report import build_report, compute_goal_results, read_workbook_data
 from grade_workbook import (
@@ -173,7 +174,7 @@ def write_student_scores(path: Path, students: list[dict], question_count: int) 
 
 
 def run(config_path: Path) -> dict:
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config = prepare_config(json.loads(config_path.read_text(encoding="utf-8")))
     course_name = str(config.get("course_name") or "未命名课程").strip()
     class_name = str(config.get("class_name") or "未命名教学班").strip()
     term = str(config.get("term") or "").strip()
@@ -183,6 +184,7 @@ def run(config_path: Path) -> dict:
     students = config.get("students") or []
     max_students = max(int(config.get("student_count") or len(students) or 1), len(students), 1)
     questions = make_questions(config.get("question_types") or [])
+    require_complete(config, [q.max_score for q in questions])
     valid_qids = {question.qid for question in questions}
     items = config.get("knowledge_points") or []
     if config.get("report_output_path") or config.get("score_output_path"):
@@ -225,11 +227,21 @@ def run(config_path: Path) -> dict:
     )
     write_question_labels(created, knowledge_points, target_points)
     write_student_scores(created, students, len(questions))
+    if is_merged(config):
+        wb=load_workbook(created)
+        add_class_sheet(wb,config,[q.max_score for q in questions])
+        wb.save(created)
+        wb.close()
 
     data = read_workbook_data(created)
     results, course_attainment = compute_goal_results(data)
     if not config.get("skip_word_report"):
-        build_report(data, results, course_attainment, docx_path)
+        if is_merged(config):
+            import course_report
+            word_config=dict(config,report_output_path=str(docx_path))
+            course_report.generate(word_config,questions,invert_groups(knowledge_points),target_points)
+        else:
+            build_report(data, results, course_attainment, docx_path)
     word_result = "" if config.get("skip_word_report") else str(docx_path)
     valid_students = sum(1 for student in data["students"] if student["has_scores"])
     updated_at = datetime.now().isoformat(timespec="seconds")
@@ -254,6 +266,8 @@ def run(config_path: Path) -> dict:
         "course_attainment": course_attainment,
         "updated_at": updated_at,
     }
+    if is_merged(config):
+        course_record.update(class_scope="all",class_names=config["class_names"])
     course_record_path.write_text(json.dumps(course_record, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return {

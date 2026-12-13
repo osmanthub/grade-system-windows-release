@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 import os
 
+from class_scope import prepare_config, is_merged, require_complete, add_class_sheet
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
@@ -41,6 +42,9 @@ def _cell(ws, row, column, value):
 
 def generate(config, questions):
     """Return an independent .xlsx path, preserving missing scores as blanks."""
+    config=prepare_config(config)
+    merged=is_merged(config)
+    require_complete(config,[q.max_score for q in questions])
     output = Path(config.get("score_output_path", "")).expanduser()
     if not output.is_absolute() or output.suffix.lower() != ".xlsx":
         raise ValueError("请选择 Excel 格式成绩单的完整保存位置。")
@@ -81,14 +85,14 @@ def generate(config, questions):
         total = None
         if (alpha == 0 or usual is not None) and (beta == 0 or final is not None):
             total = alpha * (usual or Decimal(0)) + beta * (final or Decimal(0))
-        records.append([len(records) + 1, sid, name, gender, usual, final, total] + scores)
+        records.append([len(records) + 1, sid, name, gender, usual, final, total] + scores + ([student["class_name"]] if merged else []))
     if not records:
         raise ValueError("请先录入学生名单。")
 
     workbook = Workbook()
     ws = workbook.active
     ws.title = "学生成绩单"
-    width = 7 + len(questions)
+    width = 7 + len(questions) + int(merged)
     last_column = get_column_letter(width)
     metadata = [
         f"{_text(config.get('course_name')) or '未命名课程'} 学生成绩单",
@@ -102,8 +106,8 @@ def generate(config, questions):
         cell.font = Font(name="宋体", size=18 if row == 1 else 10, bold=row == 1, color="000000")
         cell.alignment = Alignment(horizontal="center" if row == 1 else "left", vertical="center", wrap_text=True)
         ws.row_dimensions[row].height = 30 if row == 1 else 23
-    headers = ["序号", "学号", "姓名", "性别", "平时", "期末", "总评"] + [q.qid for q in questions]
-    full_row = ["满分", "", "", "", Decimal(100), sum(fulls), alpha * 100 + beta * sum(fulls)] + fulls
+    headers = ["序号", "学号", "姓名", "性别", "平时", "期末", "总评"] + [q.qid for q in questions] + (["班级"] if merged else [])
+    full_row = ["满分", "", "", "", Decimal(100), sum(fulls), alpha * 100 + beta * sum(fulls)] + fulls + ([""] if merged else [])
     thin = Side(style="thin", color="000000")
     hair = Side(style="hair", color="000000")
     for row, values in enumerate([headers, full_row] + records, 5):
@@ -119,6 +123,9 @@ def generate(config, questions):
         ws.row_dimensions[row].height = 23 if row <= 6 else 21
     for column in range(1, width + 1):
         ws.column_dimensions[get_column_letter(column)].width = {1: 7, 2: 19, 3: 13, 4: 8}.get(column, 10 if column <= 7 else 8)
+    if merged:
+        ws.column_dimensions[last_column].width=22
+        add_class_sheet(workbook,config,fulls,first_data_row=7)
     ws.freeze_panes = "E7"
     ws.print_title_rows = "1:6"
     ws.print_options.horizontalCentered = True

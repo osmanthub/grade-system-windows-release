@@ -1,9 +1,9 @@
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(2,2,4,0), prodvers=(2,2,4,0),mask=0x3f,flags=0,OS=0x40004,fileType=1,subtype=0,date=(0,0)),
+  ffi=FixedFileInfo(filevers=(2,3,0,0), prodvers=(2,3,0,0),mask=0x3f,flags=0,OS=0x40004,fileType=1,subtype=0,date=(0,0)),
   kids=[StringFileInfo([StringTable('080404B0',[
     StringStruct('FileDescription','学生一体化成绩系统审核版'),
-    StringStruct('FileVersion','2.2.4.0'),
+    StringStruct('FileVersion','2.3.0.0'),
     StringStruct('OriginalFilename','GradeSystemReview.exe'),
     StringStruct('ProductName','学生一体化成绩系统审核版'),
-    StringStruct('ProductVersion','2.2.4')
+    StringStruct('ProductVersion','2.3.0')
   ])]),VarFileInfo([VarStruct('Translation',[2052,1200])])])

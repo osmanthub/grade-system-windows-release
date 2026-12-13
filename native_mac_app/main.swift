@@ -853,9 +853,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             defer: false
         )
         #if REVIEW_BUILD
-        window.title = "学生一体化成绩系统 · 同事审核版 v2.2.4"
+        window.title = "学生一体化成绩系统 · 同事审核版 v2.3.0"
         #else
-        window.title = "学生一体化成绩统计和教学目标达成度报告"
+        window.title = "学生一体化成绩系统 · v2.3.0"
         #endif
         window.minSize = NSSize(width: 1200, height: 780)
         window.backgroundColor = AppTheme.pageBackground
@@ -905,62 +905,295 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         tabs.delegate = self
     }
 
+    // The editing table always holds one roster. All other rosters use the same question definitions.
+    struct TeachingClass {
+        var id: String
+        var name: String
+        var rows: [StudentRow]
+        var notes: [String: String] = [:]
+    }
+    var classRosters: [TeachingClass] = []
+    var activeClassID = UUID().uuidString
+    var combinedNotes: [String: String] = [:]
+    var combined = false
+    let classPopup = NSPopUpButton()
+    let scopeControl = NSSegmentedControl(labels: ["当前班", "全部合并"], trackingMode: .selectOne, target: nil, action: nil)
+    var teachingClassName: String { currentText(in: classField).trimmingCharacters(in: .whitespacesAndNewlines) }
+    var visibleNotes: [String: String] { reportEditors.mapValues { $0.string } }
+    var liveClasses: [TeachingClass] {
+        var copy = classRosters
+        if let index = copy.firstIndex(where: { $0.id == activeClassID }) {
+            copy[index].rows = students
+            copy[index].name = teachingClassName
+            if !combined { copy[index].notes = visibleNotes }
+        } else {
+            copy.append(TeachingClass(id: activeClassID, name: teachingClassName, rows: students, notes: visibleNotes))
+        }
+        return copy
+    }
+    var outputClassName: String {
+        guard combined else { return teachingClassName }
+        let names = liveClasses.map(\.name)
+        let title = names.joined(separator: "、")
+        return title.count <= 38 ? "合并（\(title)）" : "合并（\(names.count) 个教学班）"
+    }
+    var outputBaseName: String {
+        let scope = classRosters.count > 1 ? "_\(outputClassName)" : ""
+        return safePreviewFilename(courseField.stringValue + scope)
+    }
+    func snapshotClasses() {
+        classRosters = liveClasses
+        if combined { combinedNotes = visibleNotes }
+    }
+    func classControls() -> NSView {
+        classPopup.controlSize = .small
+        classPopup.target = self
+        classPopup.action = #selector(selectTeachingClass)
+        classPopup.widthAnchor.constraint(equalToConstant: 165).isActive = true
+        classPopup.toolTip = "切换录入班级。班级名称可在基本设置中修改。"
+        scopeControl.controlSize = .small
+        scopeControl.target = self
+        scopeControl.action = #selector(selectReportScope)
+        scopeControl.toolTip = "成绩单、Excel、统计 PDF 及达成度 Word 使用此范围。录入和名单导入始终只影响当前班。"
+        let add = actionButton("新增教学班", action: #selector(addTeachingClass), tooltip: "共用课程、题型、分值、目标和权重，单独保存名单、成绩和分析意见。")
+        let row = NSStackView(views: [NSTextField(labelWithString: "录入班级"), classPopup, add,
+                                    NSTextField(labelWithString: "统计与输出"), scopeControl])
+        row.alignment = .centerY
+        row.spacing = 7
+        row.setCustomSpacing(16, after: add)
+        syncClassControls()
+        return row
+    }
+    func syncClassControls() {
+        let all = liveClasses
+        classPopup.removeAllItems()
+        for (i,group) in all.enumerated() {
+            let label = group.name.isEmpty ? "请填写班级" : group.name
+            classPopup.menu?.addItem(NSMenuItem(title: label, action: nil, keyEquivalent: ""))
+            classPopup.lastItem?.representedObject = group.id
+            if group.id == activeClassID { classPopup.selectItem(at: i) }
+        }
+        if all.count > 1 {
+            classPopup.menu?.addItem(.separator())
+            let remove = NSMenuItem(title: "移除当前教学班…", action: #selector(removeTeachingClass), keyEquivalent: "")
+            remove.target = self
+            classPopup.menu?.addItem(remove)
+        }
+        scopeControl.selectedSegment = combined ? 1 : 0
+        scopeControl.setEnabled(all.count > 1, forSegment: 1)
+    }
+    func setClassView(_ group: TeachingClass, merge: Bool) {
+        isRestoringAutosave = true
+        activeClassID = group.id
+        combined = merge && classRosters.count > 1
+        classField.stringValue = group.name
+        students = group.rows
+        studentCountField.stringValue = String(students.count)
+        let notes = combined ? combinedNotes : group.notes
+        for (key,editor) in reportEditors {
+            editor.string = notes[key] ?? ""
+            editor.undoManager?.removeAllActions(withTarget: editor)
+        }
+        documentPreviewWindow?.close()
+        documentPreviewWindow = nil
+        currentCourseRecord = nil
+        updateCourseArchiveLabel()
+        syncClassControls()
+        studentTable.deselectAll(nil)
+        studentTable.reloadData()
+        if !students.isEmpty { studentTable.scrollRowToVisible(0) }
+        if studentTable.numberOfColumns > 0 { studentTable.scrollColumnToVisible(0) }
+        isRestoringAutosave = false
+        recalculateAndReload()
+        saveAutosavedDraft()
+    }
+    func prepareClassChange() -> Bool {
+        guard window?.makeFirstResponder(nil) != false else { return false }
+        snapshotClasses()
+        saveAutosavedDraft()
+        guard lastDraftSaveSucceeded else {
+            syncClassControls()
+            showAlert("当前科目未保存", saveStatusLabel.stringValue)
+            return false
+        }
+        return true
+    }
+    @objc func selectTeachingClass() {
+        guard let id = classPopup.selectedItem?.representedObject as? String, id != activeClassID else { syncClassControls(); return }
+        guard prepareClassChange(), let group = classRosters.first(where: { $0.id == id }) else { return }
+        setClassView(group, merge: false)
+    }
+    @objc func selectReportScope() {
+        let merge = scopeControl.selectedSegment == 1
+        guard prepareClassChange(), let group = classRosters.first(where: { $0.id == activeClassID }) else { return }
+        setClassView(group, merge: merge)
+    }
+    @objc func addTeachingClass() {
+        guard prepareClassChange() else { return }
+        if teachingClassName.isEmpty {
+            showAlert("请先填写当前教学班名称", "在基本设置中给已有的班级命名，再新增教学班。")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "为当前课程新增教学班"
+        alert.informativeText = "新班共用试卷、课程目标和考核权重。名单、成绩和教师分析意见分班保存。"
+        let name = NSTextField(string: "")
+        name.placeholderString = "请输入新教学班名称"
+        let count = NSTextField(string: "")
+        count.placeholderString = "预留人数，可留空后导入名单"
+        let box = NSStackView(views: [name,count])
+        box.orientation = .vertical
+        box.alignment = .width
+        box.frame = NSRect(x: 0, y: 0, width: 320, height: 64)
+        alert.accessoryView = box
+        alert.window.initialFirstResponder = name
+        alert.addButton(withTitle: "新增教学班")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let value = count.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        do { try createTeachingClass(name.stringValue, size: value.isEmpty ? 0 : (Int(value) ?? -1)) }
+        catch { showAlert("教学班未新增",error.localizedDescription) }
+    }
+    func createTeachingClass(_ raw: String, size: Int) throws {
+        snapshotClasses()
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !teachingClassName.isEmpty, !name.isEmpty, !classRosters.contains(where: { $0.name == name }) else {
+            throw generationError("请给每个教学班填写不同的名称。")
+        }
+        guard (0...10000).contains(size) else { throw generationError("请填写有效人数，或留空后导入名单。") }
+        let blank = StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count))
+        let next = TeachingClass(id: UUID().uuidString, name: name, rows: Array(repeating: blank, count: size))
+        classRosters.append(next)
+        combinedNotes = [:]
+        setClassView(next, merge: false)
+    }
+    @objc func removeTeachingClass() {
+        syncClassControls()
+        guard classRosters.count > 1, prepareClassChange() else { return }
+        let alert = NSAlert()
+        alert.messageText = "移除当前教学班“\(teachingClassName)”？"
+        alert.informativeText = "本班有 \(validStudents().count) 名学生。先备份整门课，再移除本班及其分数。其他班的成绩保留，合并意见需重新核对。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "备份并移除")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        do {
+            try FileManager.default.createDirectory(at: typeBackupDirectory, withIntermediateDirectories: true)
+            let path = typeBackupDirectory.appendingPathComponent("教学班变更前_\(UUID().uuidString).json")
+            try FileManager.default.copyItem(at: autosaveDraftURL(),to:path)
+            classRosters.removeAll { $0.id == activeClassID }
+            combinedNotes = [:]
+            if let first = classRosters.first { setClassView(first, merge: false) }
+        } catch { showAlert("未移除教学班",error.localizedDescription) }
+    }
+    func groupRows(_ rows: [StudentRow], label: String? = nil) -> [[String: Any]] {
+        rows.map { s in
+            var value: [String: Any] = ["student_id":s.studentId,"name":s.name,"gender":s.gender,"usual":s.usual,"scores":s.scores]
+            if let label { value["class_name"] = label }
+            return value
+        }
+    }
+    func draftConfig() -> [String: Any] {
+        var config = buildConfig(includeBlankStudents: true)
+        let all = liveClasses
+        guard all.count > 1 else { return config }
+        config["class_rosters"] = all.map { group -> [String: Any] in
+            ["id":group.id,"class_name":group.name,"students":groupRows(group.rows),"report_notes":group.notes]
+        }
+        config["active_class_id"] = activeClassID
+        config["report_scope"] = combined ? "all" : "current"
+        config["combined_notes"] = combined ? visibleNotes : combinedNotes
+        return config
+    }
+    func restoreClasses(_ config: [String: Any]) {
+        combined = false
+        classRosters = []
+        activeClassID = UUID().uuidString
+        combinedNotes = [:]
+        if let saved = config["class_rosters"] as? [[String: Any]], !saved.isEmpty {
+            classRosters = saved.map { t in
+                TeachingClass(id:t["id"] as? String ?? UUID().uuidString, name:t["class_name"] as? String ?? "",
+                     rows:decodeStudents(t["students"] as? [[String:Any]] ?? []),notes:t["report_notes"] as? [String:String] ?? [:])
+            }
+            let group = classRosters.first(where: { $0.id == config["active_class_id"] as? String }) ?? classRosters[0]
+            activeClassID = group.id
+            students = group.rows
+            classField.stringValue = group.name
+            studentCountField.stringValue = String(students.count)
+            combinedNotes = config["combined_notes"] as? [String:String] ?? [:]
+            combined = classRosters.count > 1 && config["report_scope"] as? String == "all"
+            let notes = combined ? combinedNotes : group.notes
+            for (key,editor) in reportEditors { editor.string = notes[key] ?? "" }
+        }
+        syncClassControls()
+    }
+    func reportStudents() -> [StudentRow] {
+        if !combined { return validStudents() }
+        return liveClasses.flatMap(\.rows).filter { !$0.studentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+    func outputConfig(includeBlankStudents: Bool) -> [String:Any] {
+        var config = buildConfig(includeBlankStudents: includeBlankStudents)
+        guard combined else { return config }
+        let groups = liveClasses
+        let rows = groups.flatMap { groupRows($0.rows, label: $0.name) }
+        config["class_name"] = outputClassName
+        config["class_scope"] = "all"
+        config["class_names"] = groups.map(\.name)
+        config["student_count"] = rows.count
+        config["students"] = rows
+        return config
+    }
+    func classIssue() -> String? {
+        guard combined else { return nil }
+        var ids = Set<String>()
+        var names = Set<String>()
+        for group in liveClasses {
+            guard !group.name.isEmpty, names.insert(group.name).inserted else { return "请填写不重复的班级名称。" }
+            var count = 0
+            for row in group.rows {
+                let id = row.studentId.trimmingCharacters(in: .whitespacesAndNewlines)
+                if id.isEmpty && row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if ([row.usual,row.gender]+row.scores).contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                        return "“\(group.name)”存在缺少姓名和学号的成绩行，请核对。"
+                    }
+                    continue
+                }
+                if !id.isEmpty && !ids.insert(id).inserted { return "学号 \(id) 重复，请先核对各班名单。" }
+                count += 1
+            }
+            if count == 0 { return "“\(group.name)”尚无学生，请先录入或选择当前班统计。" }
+        }
+        return nil
+    }
+
     func subjectSwitcherView() -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
-        container.layer?.backgroundColor = AppTheme.panelBackground.cgColor
-        container.layer?.cornerRadius = 10
-        container.layer?.borderColor = AppTheme.subtleBorder.cgColor
-        container.layer?.borderWidth = 1
-        container.translatesAutoresizingMaskIntoConstraints = false
-
-        let label = NSTextField(labelWithString: "当前科目")
-        label.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        label.textColor = .secondaryLabelColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 9, bottom: 4, right: 9)
+        stack.wantsLayer = true
+        stack.layer?.backgroundColor = AppTheme.panelBackground.cgColor
+        stack.layer?.cornerRadius = 9
+        stack.layer?.borderColor = AppTheme.subtleBorder.cgColor
+        stack.layer?.borderWidth = 1
         subjectPopup.target = self
         subjectPopup.action = #selector(subjectSelectionChanged)
         subjectPopup.controlSize = .small
         subjectPopup.font = NSFont.systemFont(ofSize: 12)
-        subjectPopup.translatesAutoresizingMaskIntoConstraints = false
-
-        let newButton = actionButton("新建科目", action: #selector(createNewSubject), primary: true, tooltip: "保存当前科目后，建立一门新的空白科目。")
-        let saveButton = actionButton("保存当前科目", action: #selector(saveCurrentSubjectNow), tooltip: "立即保存当前科目的设置、学生和成绩。")
-        let deleteButton = actionButton("删除当前科目", action: #selector(deleteCurrentSubject), tooltip: "删除当前科目的本地草稿；不会删除已导出的 Excel、Word 或报告。")
-        newButton.translatesAutoresizingMaskIntoConstraints = false
-        saveButton.translatesAutoresizingMaskIntoConstraints = false
-        deleteButton.translatesAutoresizingMaskIntoConstraints = false
-
-        saveStatusLabel.font = NSFont.systemFont(ofSize: 12)
+        subjectPopup.widthAnchor.constraint(equalToConstant: 214).isActive = true
+        stack.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        saveStatusLabel.font = .systemFont(ofSize: 11)
         saveStatusLabel.textColor = .secondaryLabelColor
-        saveStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        container.addSubview(label)
-        container.addSubview(subjectPopup)
-        container.addSubview(newButton)
-        container.addSubview(saveButton)
-        container.addSubview(deleteButton)
-        container.addSubview(saveStatusLabel)
-
-        NSLayoutConstraint.activate([
-            container.heightAnchor.constraint(equalToConstant: 44),
-            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
-            label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            subjectPopup.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 10),
-            subjectPopup.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            subjectPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
-            newButton.leadingAnchor.constraint(equalTo: subjectPopup.trailingAnchor, constant: 10),
-            newButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            saveButton.leadingAnchor.constraint(equalTo: newButton.trailingAnchor, constant: 8),
-            saveButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            deleteButton.leadingAnchor.constraint(equalTo: saveButton.trailingAnchor, constant: 8),
-            deleteButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            saveStatusLabel.leadingAnchor.constraint(equalTo: deleteButton.trailingAnchor, constant: 12),
-            saveStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -14),
-            saveStatusLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor)
-        ])
-        return container
+        saveStatusLabel.lineBreakMode = .byTruncatingTail
+        saveStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let remove = actionButton("删除当前科目", action: #selector(deleteCurrentSubject), tooltip: "删除本机整门课程及其所有教学班的草稿。单独移除教学班请使用录入班级菜单。")
+        for view in [NSTextField(labelWithString: "科目"),subjectPopup,
+            actionButton("新建科目", action: #selector(createNewSubject)),
+            actionButton("保存", action: #selector(saveCurrentSubjectNow), tooltip: "保存当前科目和全部教学班"),
+            remove, NSView(), classControls(), NSView(), saveStatusLabel] {
+            stack.addArrangedSubview(view)
+        }
+        return stack
     }
 
     func tabItem(_ title: String, view: NSView) -> NSTabViewItem {
@@ -1240,7 +1473,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         grid.setContentHuggingPriority(.required, for: .vertical)
         grid.setContentCompressionResistancePriority(.required, for: .vertical)
         grid.addArrangedSubview(formRow("课程名称", courseField))
-        grid.addArrangedSubview(formRow("班级", classField))
+        grid.addArrangedSubview(formRow("当前教学班", classField))
         grid.addArrangedSubview(formRow("学期", termField))
         for field in reportFields.values { field.delegate = self }
         assessmentDateField.placeholderString = "例如 2026-06-25，按实际考评日期填写"
@@ -1250,12 +1483,12 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         grid.addArrangedSubview(formRow("考评日期", assessmentDateField))
         grid.addArrangedSubview(formRow("任课教师", reportTeacherField))
         grid.addArrangedSubview(formRow("达成标准", attainmentThresholdField))
-        grid.addArrangedSubview(formRow("学生人数", studentCountField))
+        grid.addArrangedSubview(formRow("当前班人数", studentCountField))
         grid.addArrangedSubview(formRow("平时分权重", usualWeightField))
         grid.addArrangedSubview(formRow("期末权重", finalWeightField))
         grid.addArrangedSubview(outputDirRow())
 
-        let hint = NSTextField(wrappingLabelWithString: "默认已经配置常见题型和课程目标。一般只需修改课程名称、班级、学期、学生人数，然后到“成绩录入”填写学生成绩。")
+        let hint = NSTextField(wrappingLabelWithString: "先填写第一个教学班和人数，其他班点上方“新增教学班”。同一科目共用试卷与目标，录入按班保存。选择“全部合并”可汇总各班学生后生成报告。")
         hint.font = NSFont.systemFont(ofSize: 12)
         hint.textColor = .secondaryLabelColor
         stack.addArrangedSubview(sectionBox("课程与评价参数", grid))
@@ -1600,9 +1833,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         statisticsEmptyMessage.isHidden = false
         defer { updateStatisticsPageControls() }
 
-        let roster = validStudents()
+        let roster = reportStudents()
         let complete = roster.filter(hasCompleteExam)
-        #if !REVIEW_BUILD
+        #if !REVIEW_BUILD && !MULTICLASS
         let missing = roster.count - complete.count
         #endif
         statisticsCount.stringValue = "名单 \(roster.count) 人　期末录全 \(complete.count) 人"
@@ -1615,11 +1848,11 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
                 return
             }
             try validateReportInfo(requireThreshold: false)
-            #if REVIEW_BUILD
-            guard let backend = findBackendExecutable() else { throw generationError("统计组件缺失，请重新安装完整审核包。") }
+            #if REVIEW_BUILD || MULTICLASS
+            guard let backend = findBackendExecutable() else { throw generationError("统计组件缺失，请重新安装完整应用。") }
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("grade-stats-\(UUID().uuidString).json")
             defer { try? FileManager.default.removeItem(at: url) }
-            let payload = try JSONSerialization.data(withJSONObject: buildConfig(includeBlankStudents: true))
+            let payload = try JSONSerialization.data(withJSONObject: outputConfig(includeBlankStudents: true))
             guard FileManager.default.createFile(atPath: url.path, contents: payload, attributes: [.posixPermissions: 0o600]) else {
                 throw generationError("无法暂存统计设置，请检查磁盘可用空间。")
             }
@@ -1866,7 +2099,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     func rebuildQuestionsAndStudents(resetStudents: Bool) {
         if resetStudents { typeEdits.removeAll() }
         rebuildQuestionDefinitions()
-        let desiredCount = max(Int(studentCountField.stringValue) ?? 60, 1)
+        let desiredCount = max(Int(studentCountField.stringValue) ?? 60, 0)
         if resetStudents || students.isEmpty {
             students = (0..<desiredCount).map { _ in StudentRow(studentId: "", name: "", gender: "", usual: "", scores: Array(repeating: "", count: questionScores.count)) }
         } else {
@@ -2036,6 +2269,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     func controlTextDidEndEditing(_ obj: Notification) {
         guard let field = obj.object as? NSTextField else { return }
+        if field === classField {
+            let name = classField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if classRosters.count > 1 && (name.isEmpty || classRosters.contains(where: { $0.id != activeClassID && $0.name == name })) {
+                classField.stringValue = classRosters.first(where:{ $0.id == activeClassID })?.name ?? ""
+                showAlert("班级名称未更改", "每个教学班都需使用不同的名称。")
+            }
+            syncClassControls()
+        }
         guard let identifier = field.identifier?.rawValue else {
             if basicSettingFields.contains(where: { $0 === field }) || reportFields.values.contains(where: { $0 === field }) {
                 recalculateAndReload()
@@ -2479,6 +2720,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     @objc func applyStudentCount() {
+        guard let count = Int(studentCountField.stringValue), count >= 0 else { showAlert("人数未调整","请填写非负整数。"); return }
+        if count < students.count && students.dropFirst(count).contains(where: {
+            !($0.studentId + $0.name + $0.usual + $0.gender + $0.scores.joined()).isEmpty
+        }) {
+            studentCountField.stringValue = String(students.count)
+            showAlert("已保留有成绩的学生行","减少人数会截掉已有记录。请先核对当前班级，按行处理要移除的学生。")
+            return
+        }
         rebuildQuestionsAndStudents(resetStudents: false)
         configureStudentTable()
         studentTable.reloadData()
@@ -2576,7 +2825,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let removed = questionScores.indices.filter { !retained.contains($0) }
         if !removed.isEmpty {
             guard allowRemoval else { return false }
-            let marked = students.reduce(0) { n, student in
+            let marked = liveClasses.flatMap(\.rows).reduce(0) { n, student in
                 n + removed.filter { student.scores.indices.contains($0) && !student.scores[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
             }
             let removedIDs = Set(removed.map { "Q\($0+1)" })
@@ -2588,7 +2837,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
                 let affected = questionTypes.indices.filter { !oldRows.contains($0) }.map { questionTypes[$0].name }
                 alert.messageText = affected.isEmpty ? "确认减少 \(removed.count) 道题？" : "删除“\(affected.joined(separator: "、"))”？"
                 let numbers = removed.prefix(8).map { "Q\($0+1)" }.joined(separator: "、") + (removed.count > 8 ? " 等" : "")
-                alert.informativeText = "将移除 \(numbers)，涉及 \(marked) 个已录分数、\(links) 个目标或知识点。系统会先备份科目，再为保留的成绩和对应关系更新题号。"
+                alert.informativeText = "将移除 \(numbers)，涉及本课程全部教学班共 \(marked) 个已录分数、\(links) 个目标或知识点。系统会先备份科目，再为保留的成绩和对应关系更新题号。"
                 alert.alertStyle = .warning
                 alert.addButton(withTitle: "取消")
                 alert.addButton(withTitle: "备份并删除")
@@ -2598,7 +2847,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
                 guard unreadableDraftID != currentSubjectID else { throw generationError("当前科目原草稿无法读取。") }
                 let directory = typeBackupDirectory
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                var backup = buildConfig(includeBlankStudents: true)
+                var backup = draftConfig()
                 backup.removeValue(forKey: "question_type_edits")
                 let timestamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
                 let file = directory.appendingPathComponent("\(sanitizedSubjectID(currentSubjectID))_\(timestamp)_\(UUID().uuidString.prefix(6)).json")
@@ -2629,12 +2878,18 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             }
             targetItems = targetItems.map(renumber)
             knowledgeItems = knowledgeItems.map(renumber)
-            for i in students.indices {
-                let scores = students[i].scores
-                students[i].scores = newToOld.map { old in
-                    guard let old, scores.indices.contains(old) else { return "" }
-                    return scores[old]
+            func remap(_ rows: inout [StudentRow]) {
+                for i in rows.indices {
+                    let scores = rows[i].scores
+                    rows[i].scores = newToOld.map { old in
+                        guard let old, scores.indices.contains(old) else { return "" }
+                        return scores[old]
+                    }
                 }
+            }
+            remap(&students)
+            for i in classRosters.indices where classRosters[i].id != activeClassID {
+                remap(&classRosters[i].rows)
             }
         }
         questionTypes = replacement
@@ -2941,7 +3196,11 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         do {
             saveImportSnapshot()
             let imported = try runWorkbookImport(url)
-            applyImportedWorkbook(imported)
+            if classRosters.count > 1 {
+                try applyClassWorkbook(imported)
+            } else {
+                applyImportedWorkbook(imported)
+            }
             flushAndSaveCurrentSubject(reason: "Excel 同步完成")
             showAlert("Excel 成绩已同步到 App", "已读取：\n\(url.path)\n\n现在可以在 App 中继续修改，或直接重新生成统计报告和 Word 达成度报告。")
         } catch {
@@ -2982,6 +3241,30 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         }
         try validateImportedWorkbookPayload(result)
         return result
+    }
+
+    func applyClassWorkbook(_ data: [String:Any]) throws {
+        guard !combined else { throw generationError("请先选择“当前班”，再同步该班的独立工作簿。") }
+        let label = (data["class_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (label == teachingClassName || label == "\(teachingClassName)（\(termField.stringValue)）"),
+              data["course_name"] as? String == courseField.stringValue else {
+            throw generationError("课程或班级与当前班不符。请选择当前班级的工作簿。")
+        }
+        guard let types = data["question_types"] as? [[String:Any]], types.count == questionTypes.count,
+              let rows = data["students"] as? [[String:Any]], !rows.isEmpty else {
+            throw generationError("请核对题型和学生名单，当前班成绩已保留。")
+        }
+        for (a,b) in zip(types,questionTypes) {
+            guard a["name"] as? String == b.name, a["count"] as? Int == b.count,
+                  let points = a["points"] as? String,
+                  try QuestionPoints.parse(points,count:b.count) == QuestionPoints.parse(b.points,count:b.count) else {
+                throw generationError("试卷结构或小题分值与本课程不符，请勿用单个班的工作簿修改共用试卷。")
+            }
+        }
+        students = decodeStudents(rows)
+        studentCountField.stringValue = String(students.count)
+        recalculateAndReload()
+        scheduleAutosave()
     }
 
     func applyImportedWorkbook(_ data: [String: Any]) {
@@ -3259,7 +3542,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.saveAutosavedDraft()
-            self.attainmentSummaryText.string = self.attainmentSummary(valid: self.validStudents(), paperTotal: self.paperTotalScore())
+            self.attainmentSummaryText.string = self.attainmentSummary(valid: self.reportStudents(), paperTotal: self.paperTotalScore())
         }
         autosaveWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: item)
@@ -3273,7 +3556,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             saveStatusLabel.stringValue = "原草稿无法读取，未覆盖原件。"
             return
         }
-        var config = buildConfig(includeBlankStudents: true)
+        var config = draftConfig()
         config["autosaved_at"] = ISO8601DateFormatter().string(from: Date())
         config["subject_id"] = currentSubjectID
         var saved = false
@@ -3449,7 +3732,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     @objc func deleteCurrentSubject() {
         let alert = NSAlert()
         alert.messageText = "删除当前科目？"
-        alert.informativeText = "仅删除本地草稿：\(subjectDisplayName())。\n\n已导出的 Excel、Word、PDF 和课程文件夹不会删除。"
+        alert.informativeText = "将删除本课程及其全部教学班的本地草稿：\(subjectDisplayName())。\n\n已导出的 Excel、Word、PDF 和课程文件夹不会删除。"
         alert.addButton(withTitle: "删除")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -3491,6 +3774,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     func resetForNewSubject() {
+        restoreClasses([:])
         unreadableDraftID = nil
         isRestoringAutosave = true
         restoreReportInfo([:])
@@ -3549,7 +3833,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     func rememberCourseRecord(from result: [String: Any]) {
         let record = CourseRecord(
             courseName: courseField.stringValue,
-            className: classField.stringValue,
+            className: outputClassName,
             term: termField.stringValue,
             courseDir: result["course_dir"] as? String ?? "",
             configPath: result["config_path"] as? String ?? "",
@@ -3644,6 +3928,14 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
         guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw generationError("课程配置文件格式不正确。")
         }
+        if config["class_scope"] as? String == "all" {
+            throw generationError("这是合并输出快照。请从科目列表打开原课程，按教学班分别录入。")
+        }
+        if classRosters.count > 1 {
+            flushAndSaveCurrentSubject(reason: "打开其他课程")
+            guard lastDraftSaveSucceeded else { throw generationError("当前课程尚未保存，已停止打开其他课程。") }
+            currentSubjectID = "subject-" + UUID().uuidString
+        }
         applyConfigDictionary(config)
         let courseDir = url.deletingLastPathComponent().path
         currentCourseRecord = CourseRecord(
@@ -3719,6 +4011,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
             studentCountField.stringValue = "\(students.count)"
         }
         repairPastedBlockStudentRowsIfNeeded()
+        restoreClasses(config)
         configureStudentTable()
         questionTypeTable.reloadData()
         knowledgeTable.reloadData()
@@ -3754,10 +4047,11 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
     @objc func recalculateAndReload() {
         studentTable.reloadData()
         updateQuestionTotalLabel()
+        syncClassControls()
         let valid = validStudents()
         let paperTotal = paperTotalScore()
         entryPosition.stringValue = "名单 \(valid.count) 人　·　期末共 \(questionScores.count) 题　·　满分 \(paperTotal.clean) 分"
-        attainmentSummaryText.string = attainmentSummary(valid: valid, paperTotal: paperTotal)
+        attainmentSummaryText.string = attainmentSummary(valid: reportStudents(), paperTotal: paperTotal)
         if tabs.selectedTabViewItem?.view === statisticsRoot { refreshStatisticsPreview() }
     }
 
@@ -3776,7 +4070,8 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
         let placeholders: Set<String> = ["", "新知识点", "未设置", "待填写"]
         let knowledge = knowledgeItems.filter { !placeholders.contains($0.name.trimmingCharacters(in: .whitespacesAndNewlines)) }
         let covered = Set(knowledge.flatMap { expandedQuestionIds(from: $0.questionIds) }).intersection(validIDs)
-        let intro = "课程 \(courseField.stringValue)    班级 \(classField.stringValue)\n学生 \(valid.count) 人    试卷满分 \(paperTotal.clean) 分\n知识点已标注 \(covered.count) / \(questionScores.count) 题，可到“题型与目标”完善。\n"
+        if let issue = classIssue() { return issue }
+        let intro = "课程 \(courseField.stringValue)    班级 \(outputClassName)\n学生 \(valid.count) 人    试卷满分 \(paperTotal.clean) 分\n知识点已标注 \(covered.count) / \(questionScores.count) 题，可到“题型与目标”完善。\n"
         guard !valid.isEmpty, !questionScores.isEmpty, paperTotal > 0 else {
             return intro + "\n请先设置试题并录入成绩。教师意见可先填写保存。"
         }
@@ -3917,7 +4212,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
         } else {
             panel.allowedFileTypes = ["xlsx"]
         }
-        panel.nameFieldStringValue = "\(safePreviewFilename(courseField.stringValue))_学生成绩单.xlsx"
+        panel.nameFieldStringValue = "\(outputBaseName)_学生成绩单.xlsx"
         panel.message = "独立成绩单用于查阅和归档。需要修改再同步时，请使用完整 Excel 工作簿。"
         if !outputField.stringValue.isEmpty { panel.directoryURL = URL(fileURLWithPath: outputField.stringValue, isDirectory: true) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -3943,7 +4238,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
         } else {
             panel.allowedFileTypes = ["docx"]
         }
-        panel.nameFieldStringValue = "\(safePreviewFilename(courseField.stringValue))_课程目标达成度报告.docx"
+        panel.nameFieldStringValue = "\(outputBaseName)_课程目标达成度报告.docx"
         if !outputField.stringValue.isEmpty { panel.directoryURL = URL(fileURLWithPath: outputField.stringValue, isDirectory: true) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
@@ -3955,6 +4250,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
     }
 
     func validateReportInfo(requireThreshold: Bool = true) throws {
+        if let issue = classIssue() { throw generationError(issue) }
         if let issue = typeProblem() { throw generationError(issue) }
         guard typeEdits.isEmpty else { throw generationError("请先在“题型与目标”中应用题型设置。") }
         guard unreadableDraftID != currentSubjectID else {
@@ -4225,7 +4521,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
         panel.title = "保存成绩统计报告"
         if #available(macOS 11.0, *) { panel.allowedContentTypes = [.pdf] }
         else { panel.allowedFileTypes = ["pdf"] }
-        panel.nameFieldStringValue = "\(safePreviewFilename(courseField.stringValue))_正式成绩统计报告.pdf"
+        panel.nameFieldStringValue = "\(outputBaseName)_正式成绩统计报告.pdf"
         if !outputField.stringValue.isEmpty { panel.directoryURL = URL(fileURLWithPath: outputField.stringValue, isDirectory: true) }
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         do {
@@ -4317,7 +4613,7 @@ Word：\(record.docxPath.isEmpty ? "在达成度分析中单独另存" : record.
 
     func runBackendGeneration(overrides: [String: Any] = [:]) throws -> [String: Any] {
         try validateReportInfo(requireThreshold: overrides["report_output_path"] != nil)
-        var config = buildConfig(includeBlankStudents: overrides["report_output_path"] != nil || overrides["score_output_path"] != nil)
+        var config = outputConfig(includeBlankStudents: overrides["report_output_path"] != nil || overrides["score_output_path"] != nil)
         config["skip_word_report"] = true
         config.merge(overrides) { _, new in new }
         let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())

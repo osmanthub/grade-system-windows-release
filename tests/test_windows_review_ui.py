@@ -85,4 +85,69 @@ class WindowsReviewTest(unittest.TestCase):
                 c.generate_products(kind);error.assert_not_called()
             self.assertTrue(path.is_file())
 
+    def test_multiclass_switch_merge_and_notes(self):
+        from windows_app import StudentRow
+        c=self.app;c.apply_config_dict(self.config());c.notebook.select(2);c.update()
+        first=c.active_class_id
+        c.report_editors['reflection'].insert('1.0','第一班意见')
+        c.student_table.start_edit('0','q:Q1');c.update()
+        c.student_table._entry.delete(0,'end');c.student_table._entry.insert(0,'0')
+        c.add_teaching_class('第二班');second=c.active_class_id
+        self.assertNotEqual(first,second);self.assertEqual(c.students,[])
+        self.assertEqual(c.report_editors['reflection'].get('1.0','end-1c'),'')
+        c.students=[StudentRow('T003','模拟学生三','女','85',['2','2','4']),StudentRow('','','','',['','',''])]
+        c.student_count_var.set('2');c.reload_student_table()
+        c.report_editors['reflection'].insert('1.0','第二班意见')
+        single=c._output_config()
+        self.assertNotIn('class_rosters',single);self.assertNotIn('class_names',single)
+        self.assertEqual([s['student_id'] for s in single['students']],['T003',''])
+        c.report_scope.set('all');c.report_scope_changed()
+        self.assertEqual(c.report_editors['reflection'].get('1.0','end-1c'),'')
+        c.report_editors['reflection'].insert('1.0','合并意见')
+        combined=c._output_config()
+        self.assertEqual(combined['class_scope'],'all')
+        self.assertEqual(combined['class_names'],['审核测试','第二班'])
+        self.assertEqual(len(combined['students']),4)
+        self.assertEqual(combined['students'][0]['scores'][0],'0')
+        self.assertEqual(combined['students'][2]['class_name'],'第二班')
+        self.assertEqual(combined['report_info']['reflection'],'合并意见')
+        self.assertEqual(c.students[0].student_id,'T003')
+        c.report_scope.set('current');c.report_scope_changed()
+        self.assertEqual(c.report_editors['reflection'].get('1.0','end-1c'),'第二班意见')
+        c.switch_teaching_class(first)
+        self.assertEqual(c.students[0].scores[0],'0')
+        self.assertEqual(c.report_editors['reflection'].get('1.0','end-1c'),'第一班意见')
+        c.save_autosaved_draft();saved=json.loads(c.autosave_draft_path().read_text())
+        c.reset_for_new_subject();c.apply_config_dict(saved)
+        self.assertEqual(len(c.class_rosters),2);self.assertEqual(c.active_class_id,first)
+        self.assertEqual(c.combined_notes['reflection'],'合并意见')
+
+    def test_multiclass_question_changes(self):
+        from windows_app import StudentRow,QuestionType
+        c=self.app;c.apply_config_dict(self.config());first=c.active_class_id
+        c.add_teaching_class('迁移测试班');second=c.active_class_id
+        c.students=[StudentRow('T004','模拟学生四','男','90',['2','1','3'])];c.student_count_var.set('1');c.reload_student_table()
+        with patch('windows_review_ui.messagebox.askokcancel',return_value=True):
+            c.change_types([QuestionType('证明题',1,'5')],{0:1})
+        self.assertEqual(c.students[0].scores,['3'])
+        c.switch_teaching_class(first)
+        self.assertEqual([s.scores for s in c.students],[['4'],['5']])
+        self.assertEqual(c.target_items[0].question_ids,'Q1')
+        c.switch_teaching_class(second);self.assertEqual(c.students[0].scores,['3'])
+
+    def test_multiclass_import_only_current(self):
+        c=self.app;c.apply_config_dict(self.config());first=c.active_class_id
+        first_scores=copy.deepcopy([s.scores for s in c.students])
+        c.add_teaching_class('同步测试班')
+        incoming=self.config();incoming['students']=copy.deepcopy(incoming['students'][:1]);incoming['students'][0]['student_id']='T005'
+        c.apply_imported_workbook(incoming)
+        self.assertEqual(c.class_var.get(),'同步测试班')
+        self.assertEqual(c.students[0].student_id,'T005')
+        with self.assertRaises(ValueError):c.apply_imported_workbook(dict(incoming,class_scope='all'))
+        bad=copy.deepcopy(incoming);bad['question_types'][0]['points']='4'
+        with self.assertRaises(ValueError):c.apply_imported_workbook(bad)
+        c.switch_teaching_class(first)
+        self.assertEqual([s.scores for s in c.students],first_scores)
+        self.assertEqual(c.students[0].student_id,'T001')
+
 if __name__=='__main__':unittest.main()

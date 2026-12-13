@@ -23,8 +23,8 @@ cat > "$bundle/Contents/Info.plist" <<END
 <key>CFBundleDisplayName</key><string>$name</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleShortVersionString</key><string>2.2.4</string>
-<key>CFBundleVersion</key><string>10</string>
+<key>CFBundleShortVersionString</key><string>2.3.0</string>
+<key>CFBundleVersion</key><string>11</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -37,6 +37,6 @@ codesign --verify --deep --strict "$bundle"
 lipo -archs "$bundle/Contents/MacOS/$program"
 lipo -archs "$bundle/Contents/Resources/backend_runtime/backend_cli/backend_cli"
 "${BUILD_PYTHON:-python3}" scripts/verify_review_tree.py "$bundle"
-pkgbuild --root "$V/payload" --identifier edu.local.integrated-grade-system.review --version 2.2.4 --install-location / "$V/GradeSystemReview.pkg"
+pkgbuild --root "$V/payload" --identifier edu.local.integrated-grade-system.review --version 2.3.0 --install-location / "$V/GradeSystemReview.pkg"
 printf '%s\n' '{"os":["14.0"],"arch":["arm64","x86_64"]}' | plutil -convert xml1 -o "$V/requirements.plist" -
-productbuild --product "$V/requirements.plist" --package "$V/GradeSystemReview.pkg" "$V/artifacts/GradeSystem-2.2.4-macOS.pkg"
+productbuild --product "$V/requirements.plist" --package "$V/GradeSystemReview.pkg" "$V/artifacts/GradeSystem-2.3.0-macOS.pkg"

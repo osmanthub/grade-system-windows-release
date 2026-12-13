@@ -5,17 +5,24 @@ import json
 import math
 import os
 import tempfile
+import uuid
 from pathlib import Path
 from datetime import datetime
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-from windows_app import StudentRow, QuestionType, GroupItem, EditableTreeview, parse_points, clean_number, expanded_question_ids
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from backend_generate import run as run_backend_generation, make_questions, make_groups, invert_groups
 from statistics_pdf import preview_statistics, SECTIONS
 from student_import_plan import run_payload
 
 class ReviewFeatures:
     def _build_ui(self):
+        self.class_rosters=[{'id':str(uuid.uuid4()),'class_name':self.class_var.get(),'students':[], 'report_notes':{}}]
+        self.active_class_id=self.class_rosters[0]['id']
+        self.combined_notes={}
+        self.report_scope=tk.StringVar(value='current')
+        self.scope_label=tk.StringVar(value='当前班')
+        self._notes_owner=self.active_class_id
+        self._loading_classes=False
         self.review_fields = {k: tk.StringVar(value='0.650' if k == 'threshold' else '') for k in
             ['assessment_date','threshold','teacher','signature_date']}
         self.report_editors = {}
@@ -31,6 +38,7 @@ class ReviewFeatures:
         self.preview_job = None
         self._unreadable_draft = False
         super()._build_ui()
+        self._class_toolbar()
         self.notebook.bind('<<NotebookTabChanged>>', self.tab_changed)
         for variable in self.review_fields.values(): variable.trace_add('write',lambda *_:self.schedule_autosave())
         ttk.Label(self, textvariable=self.save_status, anchor='w').pack(fill='x',padx=16,pady=(0,3))
@@ -126,6 +134,7 @@ class ReviewFeatures:
 
     def _statistics_tab(self,parent):
         frame=ttk.Frame(parent,padding=8);self.statistics_frame=frame
+        ttk.Label(frame,textvariable=self.scope_label,font=('Microsoft YaHei UI',11,'bold')).pack(side='top',fill='x',pady=(0,5))
         side=ttk.Frame(frame,width=260,padding=10);side.pack(side='left',fill='y');side.pack_propagate(False)
         ttk.Label(side,text='统计项目',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,12))
         for key,title in SECTIONS.items():ttk.Checkbutton(side,text=title,variable=self.selected_sections[key],command=self.statistics_selection_changed).pack(anchor='w',pady=5)
@@ -170,7 +179,7 @@ class ReviewFeatures:
         self.statistics_save.state(['disabled']);self.statistics_excel.state(['disabled'])
         self.previous_button.state(['disabled']);self.next_button.state(['disabled'])
         try:
-            result=preview_statistics(self._build_config(True))
+            result=preview_statistics(self._output_config())
             self.statistics_summary.set(f"名单 {result['roster']} 人　期末录全 {result['complete']} 人\n\n平时均分　{result['usual']}\n期末均分　{result['exam']}\n总评均分　{result['total']}")
             self.statistics_notice.set(result.get('message',''))
             if not result['pdf']:
@@ -217,7 +226,7 @@ class ReviewFeatures:
 
     def save_statistics_pdf(self):
         if not self.statistics_data:return
-        path=filedialog.asksaveasfilename(title='保存成绩统计报告',defaultextension='.pdf',filetypes=[('PDF','*.pdf')],initialfile=(self.course_var.get() or '未命名课程')+'_成绩统计报告.pdf')
+        path=filedialog.asksaveasfilename(title='保存成绩统计报告',defaultextension='.pdf',filetypes=[('PDF','*.pdf')],initialfile=(self.course_var.get() or '未命名课程')+'_'+('全部班级' if self.report_scope.get()=='all' else self.class_var.get())+'_成绩统计报告.pdf')
         if path:
             try:Path(path).write_bytes(self.statistics_data)
             except OSError as exc:messagebox.showerror('保存失败',str(exc))
@@ -225,6 +234,7 @@ class ReviewFeatures:
     def _attainment_tab(self,parent):
         outer,content=self._scrollable_tab(parent)
         self._heading(content,'课程目标达成度分析','平时成绩和期末题组得分按权重综合计算。教师意见随科目保存。')
+        ttk.Label(content,textvariable=self.scope_label,font=('Microsoft YaHei UI',11,'bold')).pack(fill='x',pady=6)
         self._button_row(content,[('另存 Word 达成度报告',lambda:self.generate_products('docx'))])
         self.attainment_summary_text=tk.Text(content,height=13,wrap='word',font=('Microsoft YaHei UI',11));self.attainment_summary_text.pack(fill='x',pady=8)
         for key,label in [('loss_analysis','失分原因分析'),('reflection','教学反思'),('improvement','改进措施'),('follow_up','后续检验'),('review','复核意见')]:
@@ -236,7 +246,7 @@ class ReviewFeatures:
         if not hasattr(self,'attainment_summary_text'):return
         try:
             from course_report import analyze
-            config=self._build_config(True);questions=make_questions(config['question_types']);ids={q.qid for q in questions}
+            config=self._output_config();questions=make_questions(config['question_types']);ids={q.qid for q in questions}
             groups=make_groups(config['target_points'],ids,'课程目标')
             knowledge=make_groups(config['knowledge_points'],ids,'知识点')
             report=analyze(config,questions,invert_groups(knowledge),groups)
@@ -247,6 +257,7 @@ class ReviewFeatures:
 
     def recalculate_and_reload(self):
         self.update_question_total_label()
+        if self._loading_classes:return
         if hasattr(self,'notebook') and self.notebook.select():
             if self.notebook.index(self.notebook.select())==3:self.refresh_statistics()
         self.refresh_attainment()
@@ -258,25 +269,58 @@ class ReviewFeatures:
         config['statistics_sections']=[k for k,v in self.selected_sections.items() if v.get()]
         config['score_entry_scale']={'紧凑':'compact','标准':'standard','放大':'enlarged'}[self.entry_scale.get()]
         config['entry_only']=self.entry_only.get()
+        self._capture_class_state()
+        active=self._active_class()
+        config['report_info'].update({k:active['report_notes'].get(k,'') for k in self.report_editors})
+        config['class_rosters']=copy.deepcopy(self.class_rosters)
+        config['active_class_id']=self.active_class_id
+        config['combined_notes']=copy.deepcopy(self.combined_notes)
+        config['report_scope']=self.report_scope.get()
         return config
 
     def apply_config_dict(self,config,autosave_after_apply=True):
+        if config.get('class_scope')=='all':
+            raise ValueError('合并文件用于统计和归档，请打开分班配置继续录入。')
         self.commit_editors()
-        previous=self.restoring_autosave;self.restoring_autosave=True
+        rosters=copy.deepcopy(config.get('class_rosters'))
+        if rosters is None:
+            rosters=[dict(id=str(uuid.uuid4()),class_name=str(config.get('class_name') or ''),
+                students=copy.deepcopy(config.get('students') or []),report_notes={k:str((config.get('report_info') or {}).get(k,'')) for k in self.report_editors})]
+        if not isinstance(rosters,list) or not rosters:raise ValueError('教学班数据不完整。')
+        seen=set()
+        for roster in rosters:
+            if not isinstance(roster,dict) or not isinstance(roster.get('students'),list):raise ValueError('教学班学生数据不完整。')
+            roster['id']=str(roster.get('id') or uuid.uuid4())
+            if roster['id'] in seen:raise ValueError('教学班标识重复，请核对配置。')
+            seen.add(roster['id'])
+            roster['class_name']=str(roster.get('class_name') or '')
+            roster['report_notes']={k:str((roster.get('report_notes') or {}).get(k,'')) for k in self.report_editors}
+        active_id=str(config.get('active_class_id') or rosters[0]['id'])
+        if active_id not in seen:active_id=rosters[0]['id']
+        active=next(r for r in rosters if r['id']==active_id)
+        incoming=copy.deepcopy(config)
+        incoming['class_name']=active['class_name'];incoming['students']=copy.deepcopy(active['students'])
+        if 'class_rosters' in config:incoming['student_count']=len(active['students'])
+        previous=self.restoring_autosave;self.restoring_autosave=True;self._loading_classes=True
         try:
-            for key,var in [('course_name',self.course_var),('class_name',self.class_var),('term',self.term_var)]:var.set(str(config.get(key,'')))
-            for key,var,default in [('usual_weight',self.usual_weight_var,.3),('final_weight',self.final_weight_var,.7)]:var.set(str(config.get(key,default)))
+            self.class_rosters=rosters;self.active_class_id=active_id
+            self.combined_notes={k:str((config.get('combined_notes') or {}).get(k,'')) for k in self.report_editors}
+            self.report_scope.set('all' if config.get('report_scope')=='all' else 'current')
+            self._notes_owner=active_id
+            for key,var in [('course_name',self.course_var),('class_name',self.class_var),('term',self.term_var)]:var.set(str(incoming.get(key) or ''))
             self.question_types=[];self.students=[]
             self.entry_scale.set({'compact':'紧凑','standard':'标准','enlarged':'放大'}.get(config.get('score_entry_scale'),'标准'))
             self.entry_only.set(bool(config.get('entry_only',False)))
             for k,v in self.selected_sections.items():v.set(k in config.get('statistics_sections',SECTIONS))
             info=config.get('report_info') or {}
             for k,v in self.review_fields.items():v.set(str(info.get(k,'0.650' if k=='threshold' else '')))
-            for k,v in self.report_editors.items():v.delete('1.0','end');v.insert('1.0',str(info.get(k,'')))
-            super().apply_config_dict(config,autosave_after_apply=False)
+            self._load_report_notes()
+            super().apply_config_dict(incoming,autosave_after_apply=False)
+            if 'class_rosters' in config and not active['students']:
+                self.students=[];self.student_count_var.set('0');self.reload_student_table()
             for key,var,default in [('usual_weight',self.usual_weight_var,.3),('final_weight',self.final_weight_var,.7)]:var.set(str(config.get(key,default)))
-            self.recalculate_and_reload()
-        finally:self.restoring_autosave=previous
+        finally:self.restoring_autosave=previous;self._loading_classes=False
+        self._capture_class_state();self._sync_class_controls();self.recalculate_and_reload()
         if autosave_after_apply:self.schedule_autosave()
 
     def reset_for_new_subject(self):
@@ -294,6 +338,7 @@ class ReviewFeatures:
             self.save_status.set('原草稿无法读取，请新建科目，原件已保留。');return
         try:
             super().save_autosaved_draft()
+            self._sync_class_controls()
             self.save_status.set('已自动保存 '+datetime.now().strftime('%H:%M:%S'))
         except Exception as exc:self.save_status.set('保存失败，请重试。'+str(exc))
 
@@ -318,17 +363,17 @@ class ReviewFeatures:
     def generate_products(self,focus):
         self.commit_editors()
         try:
-            config=self._build_config(True);config['skip_word_report']=True
+            config=self._output_config();config['skip_word_report']=True
             if focus in ('score_sheet','docx'):
                 extension='.xlsx' if focus=='score_sheet' else '.docx'
                 path=filedialog.asksaveasfilename(title='保存学生成绩单' if focus=='score_sheet' else '保存课程目标达成度报告',defaultextension=extension,filetypes=[('报告文件','*'+extension)])
                 if not path:return
                 config['score_output_path' if focus=='score_sheet' else 'report_output_path']=str(Path(path).resolve())
-            else:config=self.build_config();config['skip_word_report']=True
+            else:config['skip_word_report']=True
             with tempfile.TemporaryDirectory() as folder:
                 source=Path(folder)/'config.json';source.write_text(json.dumps(config,ensure_ascii=False),encoding='utf-8')
                 result=run_backend_generation(source)
-            if focus not in ('score_sheet','docx'):self.remember_course_record(result)
+            if focus not in ('score_sheet','docx') and config.get('class_scope')!='all':self.remember_course_record(result)
             target=result.get('docx_path') if focus=='docx' else result.get('xlsx_path')
             messagebox.showinfo('已保存',str(target))
         except Exception as exc:messagebox.showerror('报告未生成',str(exc))
@@ -380,6 +425,7 @@ class ReviewFeatures:
         names=[t.name for t in types]
         if any(not n.strip() for n in names) or len(set(names))!=len(names):raise ValueError('题型名称不能为空或重复。')
         for t in types:parse_points(t.points,t.count)
+        self._capture_class_state()
         old_starts=[];start=0
         for t in self.question_types:old_starts.append(start);start+=t.count
         score_indices=[]
@@ -389,11 +435,14 @@ class ReviewFeatures:
                 score_indices.append(old_starts[old_index]+j if old_index is not None and j<self.question_types[old_index].count else None)
         kept={i for i in score_indices if i is not None};removed=set(range(len(self.question_scores)))-kept
         if removed:
-            linked=any(s.scores[i].strip() for s in self.students for i in removed if i<len(s.scores)) or any(set(expanded_question_ids(g.question_ids)) & {f'Q{i+1}' for i in removed} for g in self.target_items+self.knowledge_items)
+            linked=any(str(s['scores'][i]).strip() for roster in self.class_rosters for s in roster['students'] for i in removed if i<len(s['scores'])) or any(set(expanded_question_ids(g.question_ids)) & {f'Q{i+1}' for i in removed} for g in self.target_items+self.knowledge_items)
             if linked and not messagebox.askokcancel('题型变更','将移除小题 '+ '、'.join(f'Q{i+1}' for i in sorted(removed))+'。保留变更前备份后继续？'):return
             self.backup_course('题型变更前')
         id_map={f'Q{old+1}':f'Q{new+1}' for new,old in enumerate(score_indices) if old is not None}
-        for student in self.students:student.scores=[student.scores[i] if i is not None and i<len(student.scores) else '' for i in score_indices]
+        for roster in self.class_rosters:
+            for student in roster['students']:
+                student['scores']=[student['scores'][i] if i is not None and i<len(student['scores']) else '' for i in score_indices]
+        self.students=self._students_from_rows(self._active_class()['students'])
         for group in self.knowledge_items+self.target_items:group.question_ids=','.join(id_map[q] for q in expanded_question_ids(group.question_ids) if q in id_map)
         self.question_types=types;self.apply_question_types()
 
@@ -413,10 +462,24 @@ class ReviewFeatures:
     def delete_student(self):
         self.commit_editors();super().delete_student();self.student_count_var.set(str(len(self.students)))
     def apply_imported_workbook(self,data):
-        self.commit_editors();self.backup_course('Excel同步前')
+        if data.get('class_scope')=='all' or data.get('class_names'):
+            raise ValueError('合并工作簿不能同步到单个教学班。请使用该班的独立工作簿。')
+        self.commit_editors();self._capture_class_state()
+        incoming_types=[QuestionType(str(t['name']),int(t['count']),str(t['points'])) for t in data.get('question_types',[])]
+        if len(self.class_rosters)>1:
+            current=[(t.name,t.count,parse_points(t.points,t.count)) for t in self.question_types]
+            received=[(t.name,t.count,parse_points(t.points,t.count)) for t in incoming_types]
+            if current!=received:raise ValueError('同步工作簿的题型或分值与共用试卷不同。请先在 App 中调整题型，再同步各班成绩。')
+        self.backup_course('Excel同步前')
         config=self._build_config(True)
-        for key in ['course_name','class_name','student_count','usual_weight','final_weight','question_types','knowledge_points','target_points','students']:
+        # Workbook sync only replaces the current class roster. Shared settings remain unchanged once multiple classes exist.
+        keys=['course_name','usual_weight','final_weight','question_types','knowledge_points','target_points'] if len(self.class_rosters)==1 else []
+        for key in keys:
             if key in data:config[key]=data[key]
+        rows=copy.deepcopy(data.get('students') or [])
+        for roster in config['class_rosters']:
+            if roster['id']==self.active_class_id:roster['students']=rows
+        config['students']=rows;config['student_count']=len(rows)
         self.apply_config_dict(config)
 
     def _question_goal_tab(self,parent):
@@ -466,3 +529,107 @@ class ReviewFeatures:
         self.current_subject_id='subject-'+datetime.now().strftime('%Y%m%d%H%M%S%f')
         self._unreadable_draft=False
         self.reset_for_new_subject();self.save_autosaved_draft();self.update_subject_combo()
+
+    def _active_class(self):
+        return next(r for r in self.class_rosters if r['id']==self.active_class_id)
+
+    def _students_from_rows(self,rows):
+        def text(value):return '' if value is None else str(value)
+        return [StudentRow(text(r.get('student_id')),text(r.get('name')),text(r.get('gender')),
+            text(r.get('usual')),[text(v) for v in r.get('scores',[])]) for r in rows]
+
+    def _stash_report_notes(self):
+        if self._loading_classes:return
+        notes={k:v.get('1.0','end-1c') for k,v in self.report_editors.items()}
+        if self._notes_owner=='all':self.combined_notes=notes
+        else:
+            for roster in self.class_rosters:
+                if roster['id']==self._notes_owner:roster['report_notes']=notes
+
+    def _capture_class_state(self):
+        if self._loading_classes:return
+        active=self._active_class()
+        active['class_name']=self.class_var.get().strip()
+        active['students']=[dict(student_id=s.student_id,name=s.name,gender=s.gender,usual=s.usual,scores=list(s.scores)) for s in self.students]
+        self._stash_report_notes()
+
+    def _load_report_notes(self):
+        self._notes_owner='all' if self.report_scope.get()=='all' else self.active_class_id
+        notes=self.combined_notes if self._notes_owner=='all' else self._active_class()['report_notes']
+        for key,editor in self.report_editors.items():
+            editor.delete('1.0','end');editor.insert('1.0',notes.get(key,''))
+
+    def _class_toolbar(self):
+        frame=ttk.Frame(self,padding=(14,4,14,0));frame.pack(before=self.notebook,fill='x')
+        ttk.Label(frame,text='当前教学班').pack(side='left',padx=(0,8))
+        self.class_combo=ttk.Combobox(frame,state='readonly',width=28)
+        self.class_combo.pack(side='left',padx=(0,8));self.class_combo.bind('<<ComboboxSelected>>',self.class_selected)
+        ttk.Button(frame,text='新增教学班',command=self.add_teaching_class).pack(side='left',padx=(0,14))
+        ttk.Label(frame,text='统计与报告范围').pack(side='left',padx=(8,6))
+        ttk.Radiobutton(frame,text='当前班',value='current',variable=self.report_scope,command=self.report_scope_changed).pack(side='left')
+        ttk.Radiobutton(frame,text='全部班级',value='all',variable=self.report_scope,command=self.report_scope_changed).pack(side='left')
+        ttk.Label(frame,text='录入和 Excel 同步只作用于当前班',foreground='#666666').pack(side='right')
+        self._sync_class_controls()
+
+    def _sync_class_controls(self):
+        if not hasattr(self,'class_combo'):return
+        names=[r['class_name'] or '未命名教学班' for r in self.class_rosters]
+        self.class_combo['values']=names
+        self.class_combo.current(next(i for i,r in enumerate(self.class_rosters) if r['id']==self.active_class_id))
+        self.scope_label.set('统计与报告范围　'+('全部教学班（'+'、'.join(names)+'）' if self.report_scope.get()=='all' else '当前班（'+(self.class_var.get() or '未命名教学班')+'）'))
+
+    def class_selected(self,event=None):
+        index=self.class_combo.current()
+        if 0<=index<len(self.class_rosters):self.switch_teaching_class(self.class_rosters[index]['id'])
+
+    def switch_teaching_class(self,class_id):
+        if class_id==self.active_class_id:return
+        if not any(r['id']==class_id for r in self.class_rosters):raise ValueError('未找到该教学班。')
+        self.commit_editors();self._capture_class_state();self.save_autosaved_draft()
+        self._loading_classes=True;previous=self.restoring_autosave;self.restoring_autosave=True
+        try:
+            self.active_class_id=class_id
+            active=self._active_class();self.class_var.set(active['class_name'])
+            self.students=self._students_from_rows(active['students'])
+            self.student_count_var.set(str(len(self.students)))
+            self._load_report_notes();self.reload_student_table()
+            self.entry_location.set('当前录入教学班　'+(active['class_name'] or '未命名教学班'))
+            self.current_course_record=None
+        finally:self._loading_classes=False;self.restoring_autosave=previous
+        self._sync_class_controls();self.recalculate_and_reload();self.update_course_archive_text();self.save_autosaved_draft()
+
+    def add_teaching_class(self,name=None):
+        self.commit_editors();self._capture_class_state()
+        if name is None:name=simpledialog.askstring('新增教学班','填写新教学班名称，共用本课程的题型、目标和成绩权重。',parent=self)
+        if name is None:return
+        name=str(name).strip()
+        if not name or any(r['class_name'].strip()==name for r in self.class_rosters):
+            messagebox.showerror('教学班未创建','名称不能为空，也不能与本课程的已有教学班重名。');return
+        roster=dict(id=str(uuid.uuid4()),class_name=name,students=[],report_notes={})
+        self.class_rosters.append(roster);self.switch_teaching_class(roster['id'])
+
+    def report_scope_changed(self):
+        self.commit_editors();self._capture_class_state()
+        self._load_report_notes();self._sync_class_controls()
+        self.statistics_data=b'';self.recalculate_and_reload();self.schedule_autosave()
+
+    def _output_config(self):
+        config=self._build_config(True)
+        for key in ['class_rosters','active_class_id','combined_notes','report_scope','subject_id','autosaved_at']:
+            config.pop(key,None)
+        if self.report_scope.get()=='all':
+            names=[r['class_name'].strip() for r in self.class_rosters]
+            if any(not name for name in names) or len(set(names))!=len(names):
+                raise ValueError('合并统计前，请给每个教学班填写不同且非空的名称。')
+            config['class_scope']='all';config['class_names']=names
+            config['class_name']='合并（'+'、'.join(names)+'）'
+            config['students']=[dict(copy.deepcopy(student),class_name=roster['class_name']) for roster in self.class_rosters for student in roster['students']]
+            config['student_count']=len(config['students'])
+            config['report_info'].update({k:self.combined_notes.get(k,'') for k in self.report_editors})
+        else:
+            config.pop('class_scope',None);config.pop('class_names',None)
+            config['report_info'].update(self._active_class()['report_notes'])
+        return config
+
+# The shared model is imported after the mixin so either module can be imported first.
+from windows_app import StudentRow, QuestionType, GroupItem, EditableTreeview, parse_points, clean_number, expanded_question_ids
