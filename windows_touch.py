@@ -1,6 +1,7 @@
 """Single-finger Win32 pan gestures on the Tk controls of this app only."""
 from __future__ import annotations
 
+from collections import deque
 import ctypes as ct
 from ctypes import wintypes as wt
 
@@ -36,6 +37,7 @@ class WindowsPan:
         self.horizontal = horizontal
         self.deliver = deliver
         self.widgets = {}
+        self.pending = deque()
         user = ct.WinDLL('user32', use_last_error=True)
         controls = ct.WinDLL('comctl32', use_last_error=True)
         message = (wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
@@ -58,7 +60,15 @@ class WindowsPan:
             if self._install(hwnd, self._proc, 1, 0):
                 self.widgets[hwnd] = widget
 
+    def drain(self):
+        """Only the Tk event loop may call Tk, including scheduling timers."""
+        while self.pending:
+            action, widget, *args = self.pending.popleft()
+            action(widget, *args)
+
     def _window_proc(self, hwnd, msg, wparam, lparam, ident, data):
+        # Never call Tcl/Tk here, not even after(0). Windows can deliver this
+        # callback while _tkinter has temporarily released its thread state.
         if msg == WM_NCDESTROY:
             self.widgets.pop(hwnd, None)
             self._remove(hwnd, self._proc, ident)
@@ -67,17 +77,15 @@ class WindowsPan:
             # Signed words are needed for monitors left of the primary display.
             x, y = ct.c_short(lparam).value, ct.c_short(lparam >> 16).value
             delta = ct.c_short(wparam >> 16).value
-            widget._root().after(0, self.horizontal, widget, x, y, delta)
+            self.pending.append((self.horizontal, widget, x, y, delta))
             return 0
         elif msg == WM_GESTURE and hwnd in self.widgets:
             info = GestureInfo(size=ct.sizeof(GestureInfo))
             if self._read(lparam, ct.byref(info)) and info.id == GID_PAN:
                 widget = self.widgets[hwnd]
                 try:
-                    # Defer Tk layout and possible editor commits until the
-                    # native window procedure has returned to the event loop.
-                    widget._root().after(0, self.deliver, widget, info.x, info.y,
-                                         bool(info.flags & GF_BEGIN), bool(info.flags & GF_END))
+                    self.pending.append((self.deliver, widget, info.x, info.y,
+                                         bool(info.flags & GF_BEGIN), bool(info.flags & GF_END)))
                 finally:
                     self._close(lparam)
                 return 0

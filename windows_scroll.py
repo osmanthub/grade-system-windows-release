@@ -32,6 +32,26 @@ class PageScroll:
                                 ('<ButtonRelease-2>', self._release)):
             root.bind_class(self._tag, event, callback)
         self.watch(root)
+        self._timer = None
+        self._closed = False
+        if self.touch:
+            self._timer = root.after(15, self._drain)
+
+    def _drain(self):
+        self._timer = None
+        try:
+            self.touch.drain()
+        finally:
+            if not self._closed:
+                self._timer = self.root.after(15, self._drain)
+
+    def close(self):
+        self._closed = True
+        if self._timer:
+            self.root.after_cancel(self._timer)
+            self._timer = None
+        if self.touch:
+            self.touch.pending.clear()
 
     def watch(self, window):
         # Catch wheel messages addressed to the toplevel, and watch newly

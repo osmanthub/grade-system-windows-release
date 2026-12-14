@@ -7,6 +7,7 @@ import copy
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -320,6 +321,7 @@ class WindowsScrollTest(unittest.TestCase):
         send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         send.restype = ctypes.c_ssize_t
         send(t.winfo_id(), 0x020e, 120 << 16, (y << 16) | (x & 0xffff))
+        time.sleep(.03)
         self.app.update()
         self.assertGreater(t.xview()[0],first)
         first = t.xview()[0]
@@ -365,6 +367,7 @@ class WindowsScrollTest(unittest.TestCase):
         with patch.object(native, '_read', side_effect=read), patch.object(native, '_close') as close:
             for handle in range(3):
                 self.assertEqual(native._window_proc(hwnd, WM_GESTURE, 0, handle, 1, 0), 0)
+            time.sleep(.03)
             self.app.update()
             self.assertEqual(close.call_count, 3)
         self.assertGreater(table.xview()[0], 0)

@@ -782,6 +782,7 @@ class ReviewFeatures:
         except Exception:self._unreadable_draft=True;self.save_status.set('草稿无法读取，原件已保留。')
 
     def destroy(self):
+        self.page_scroll.close()
         # Cancel callbacks before Tk forgets their command names. This matters
         # when a new application window is created in the same interpreter.
         for name in ('autosave_job','preview_job','statistics_render_job'):
