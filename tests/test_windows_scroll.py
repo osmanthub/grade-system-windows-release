@@ -460,57 +460,66 @@ class WindowsScrollTest(unittest.TestCase):
                    for i in range(0,121,10)):
             self.skipTest('No unobscured CI desktop for touch injection')
         self.assertEqual(ct.sizeof(Contact),144)
-        if not user.InitializeTouchInjection(10,3):
-            self.skipTest('CI session cannot initialize system touch: '+str(ct.get_last_error()))
-        contact = Contact()
-        contact.pointer.type = 2
-        contact.pointer.id = 0
-        contact.mask = 7
-        contact.angle = 90
-        contact.pressure = 512
-        time.sleep(.12)
-        synthetic = None
-        def inject(height, flags):
-            time.sleep(.017)
-            contact.pointer.flags = flags
-            contact.pointer.point = wt.POINT(x,height)
-            contact.area = wt.RECT(x-3,height-3,x+3,height+3)
-            if synthetic:
-                sample = Synthetic(2,contact)
-                return user.InjectSyntheticPointerInput(synthetic,ct.byref(sample),1)
-            return user.InjectTouchInput(1,ct.byref(contact))
-        before = canvas.yview()[0]
-        if not inject(y,0x10006):
-            first_error = ct.get_last_error()
-            # Some virtual desktops support a synthetic touch device but
-            # reject InitializeTouchInjection contacts. The target remains
-            # entirely inside the test report in either case.
-            class Synthetic(ct.Structure):
-                _fields_ = [('type',wt.UINT),('touch',Contact)]
-            if not hasattr(user,'CreateSyntheticPointerDevice'):
-                self.skipTest(f'OS touch unavailable ({first_error})')
+        # Touch injection is synchronous on some Windows builds. Deliver
+        # from a worker, as hardware would, while the UI thread drains Win32
+        # messages continuously. No Tk calls are made by the worker.
+        from concurrent.futures import ThreadPoolExecutor
+        class Synthetic(ct.Structure):
+            _fields_ = [('type',wt.UINT),('touch',Contact)]
+        if hasattr(user,'CreateSyntheticPointerDevice'):
             user.CreateSyntheticPointerDevice.argtypes = [wt.UINT,wt.UINT,wt.UINT]
             user.CreateSyntheticPointerDevice.restype = wt.HANDLE
             user.DestroySyntheticPointerDevice.argtypes = [wt.HANDLE]
             user.InjectSyntheticPointerInput.argtypes = [wt.HANDLE,ct.POINTER(Synthetic),wt.UINT]
-            synthetic = user.CreateSyntheticPointerDevice(2,10,3)
-            if synthetic:
-                self.addCleanup(user.DestroySyntheticPointerDevice,synthetic)
-            if not synthetic or not inject(y,0x10006):
-                self.skipTest(f'Windows OS touch unsupported by CI desktop ({first_error}, {ct.get_last_error()})')
-        current = y
-        try:
-            for i in range(1,13):
+        def swipe():
+            contact = Contact()
+            contact.pointer.type = 2
+            contact.pointer.id = 0
+            contact.mask = 7
+            contact.angle = 90
+            contact.pressure = 512
+            synthetic = None
+            def inject(height, flags):
+                time.sleep(.02)
+                contact.pointer.flags = flags
+                contact.pointer.point = wt.POINT(x,height)
+                contact.area = wt.RECT(x-3,height-3,x+3,height+3)
+                if synthetic:
+                    sample = Synthetic(2,contact)
+                    return user.InjectSyntheticPointerInput(synthetic,ct.byref(sample),1)
+                return user.InjectTouchInput(1,ct.byref(contact))
+            try:
+                if not user.InitializeTouchInjection(10,3) or not inject(y,0x10006):
+                    first_error = ct.get_last_error()
+                    if not hasattr(user,'CreateSyntheticPointerDevice'):
+                        raise unittest.SkipTest(f'OS touch unavailable ({first_error})')
+                    synthetic = user.CreateSyntheticPointerDevice(2,10,3)
+                    if not synthetic or not inject(y,0x10006):
+                        raise unittest.SkipTest(f'OS touch unavailable ({first_error}, {ct.get_last_error()})')
+                api = 'InjectSyntheticPointerInput' if synthetic else 'InjectTouchInput'
+                current = y
+                try:
+                    for i in range(1,13):
+                        if not inject(y-10*i,0x20006):
+                            raise AssertionError(f'{api} update {i}, Windows error {ct.get_last_error()}')
+                        current = y-10*i
+                finally:
+                    inject(current,0x40000)
+                return api
+            finally:
+                if synthetic:
+                    user.DestroySyntheticPointerDevice(synthetic)
+        before = canvas.yview()[0]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            work = pool.submit(swipe)
+            while not work.done():
                 app.update()
-                current = y-10*i
-                self.assertTrue(inject(current,0x20006),ct.get_last_error())
-        finally:
-            inject(current,0x40000)
+                time.sleep(.002)
+            api = work.result()
         for _ in range(12):
             time.sleep(.015)
             app.update()
-        self.assertGreater(canvas.yview()[0],before)
-        api = 'InjectSyntheticPointerInput' if synthetic else 'InjectTouchInput'
+        self.assertGreater(canvas.yview()[0], before, api)
         print(f'Windows {api}: document scrolled after one-finger swipe',flush=True)
 
 
