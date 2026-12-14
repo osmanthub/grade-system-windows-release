@@ -387,5 +387,104 @@ class WindowsScrollTest(unittest.TestCase):
         self.assertGreater(w.yview()[0], 0)
         self.assertEqual(canvas.yview(), before)
 
+
+    def test_statistics_sidebar_can_reach_export_on_short_window(self):
+        self.select_page(3)
+        side = self.app.statistics_options
+        self.assertLess(side.yview()[1], 1)
+        pdf_before = self.app.statistics_canvas.yview()
+        self.wheel(side)
+        self.assertGreater(side.yview()[0], 0)
+        self.assertEqual(pdf_before, self.app.statistics_canvas.yview())
+        side.yview_moveto(1)
+        self.app.update()
+        self.visible_point(self.app.statistics_excel)
+
+    def test_native_windows_wheel_and_one_unit_precision(self):
+        import ctypes as ct
+        from ctypes import wintypes as wt
+        page = self.page_canvas(1)
+        widget = self.app.question_type_table
+        x, y = self.visible_point(widget)
+        send = ct.windll.user32.SendMessageW
+        send.argtypes = [wt.HWND,wt.UINT,wt.WPARAM,wt.LPARAM]
+        send.restype = ct.c_ssize_t
+        widget.focus_force()
+        self.app.update()
+        send(widget.winfo_id(), 0x020a, ((-120 & 0xffff) << 16), y << 16 | (x & 0xffff))
+        self.app.update()
+        self.assertGreater(page.yview()[0],0)
+        page.yview_moveto(0)
+        self.app.update()
+        for _ in range(8):
+            self.wheel(widget,delta=-1)
+        self.assertGreater(page.yview()[0],0)
+        self.assertLessEqual(page.canvasy(0),6)
+
+    @unittest.skipUnless(os.environ.get('GITHUB_ACTIONS') == 'true' and
+                         os.environ.get('CI_TEST_APP_GESTURE') == '1',
+                         'OS injection limited to the disposable Windows CI desktop')
+    def test_windows_system_single_finger_on_pdf(self):
+        """Exercise Windows gesture recognition if this CI session has an input desktop."""
+        import ctypes as ct
+        from ctypes import wintypes as wt
+        import time
+
+        class Pointer(ct.Structure):
+            _fields_ = [('type',wt.UINT), ('id',wt.UINT), ('frame',wt.UINT), ('flags',wt.UINT),
+                        ('source',wt.HANDLE), ('target',wt.HWND), ('point',wt.POINT),
+                        ('other_points',wt.POINT*3), ('time',wt.DWORD), ('history',wt.UINT),
+                        ('input',ct.c_int), ('keys',wt.DWORD), ('counter',ct.c_uint64),
+                        ('change',ct.c_int)]
+
+        class Contact(ct.Structure):
+            _fields_ = [('pointer',Pointer), ('flags',wt.UINT), ('mask',wt.UINT),
+                        ('area',wt.RECT), ('raw',wt.RECT), ('angle',wt.UINT), ('pressure',wt.UINT)]
+
+        self.select_page(3)
+        app = self.app
+        app.lift()
+        app.update()
+        canvas = app.statistics_canvas
+        app.render_statistics_page()
+        app.update()
+        x, y = self.visible_point(canvas)
+        user = ct.WinDLL('user32', use_last_error=True)
+        user.WindowFromPoint.argtypes = [wt.POINT]
+        user.WindowFromPoint.restype = wt.HWND
+        user.InjectTouchInput.argtypes = [wt.UINT,ct.POINTER(Contact)]
+        if not all(user.WindowFromPoint(wt.POINT(x, y-i)) == canvas.winfo_id()
+                   for i in range(0,121,10)):
+            self.skipTest('No unobscured CI desktop for touch injection')
+        if not user.InitializeTouchInjection(1,3):
+            self.skipTest('CI session cannot initialize system touch: '+str(ct.get_last_error()))
+        contact = Contact()
+        contact.pointer.type = 2
+        contact.pointer.id = 1
+        contact.mask = 1
+        def inject(height, flags):
+            time.sleep(.017)
+            contact.pointer.flags = flags
+            contact.pointer.point = wt.POINT(x,height)
+            contact.area = wt.RECT(x-3,height-3,x+3,height+3)
+            return user.InjectTouchInput(1,ct.byref(contact))
+        before = canvas.yview()[0]
+        if not inject(y,0x10006):
+            self.skipTest('CI desktop cannot send touch: '+str(ct.get_last_error()))
+        current = y
+        try:
+            for i in range(1,13):
+                app.update()
+                current = y-10*i
+                self.assertTrue(inject(current,0x20006),ct.get_last_error())
+        finally:
+            inject(current,0x40000)
+        for _ in range(12):
+            time.sleep(.015)
+            app.update()
+        self.assertGreater(canvas.yview()[0],before)
+        print('Windows InjectTouchInput: document scrolled after one-finger swipe',flush=True)
+
+
 if __name__ == '__main__':
     unittest.main()

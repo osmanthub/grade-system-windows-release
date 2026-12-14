@@ -318,7 +318,7 @@ class ReviewFeatures:
         ttk.Checkbutton(toolbar,text='仅看录入列',variable=self.entry_only,command=self.apply_entry_display).pack(side='right',padx=5)
         footer=ttk.Frame(frame);footer.pack(side='bottom',fill='x',pady=4)
         ttk.Label(footer,textvariable=self.entry_location).pack(side='left')
-        ttk.Label(footer,text='↑ ↓ 换学生　Tab 下一格').pack(side='right')
+        ttk.Label(footer,text='Shift＋滚轮 横移　中键拖动　↑ ↓ 换学生　Tab 下一格').pack(side='right')
         self.student_table_container=ttk.Frame(frame);self.student_table_container.pack(fill='both',expand=True)
         self.student_table=None
         self.student_xscroll=ttk.Scrollbar(self.student_table_container,orient='horizontal')
@@ -359,7 +359,17 @@ class ReviewFeatures:
             self.frozen_class_table.bind('<Button-1>',lambda e:'break')
         else:
             self.student_table_container.columnconfigure(0,weight=1);self.student_table_container.columnconfigure(1,weight=0)
+        self.student_xscroll.configure(command=self._move_entry_x)
+        self.student_yscroll.configure(command=self._move_entry_y)
         self.reload_student_table();self.apply_entry_display(commit=False)
+
+    def _move_entry_x(self,*args):
+        self.student_table._destroy_entry(commit=True)
+        self.student_table.xview(*args)
+
+    def _move_entry_y(self,*args):
+        self.student_table._destroy_entry(commit=True)
+        self.student_table.yview(*args)
 
     def sync_entry_scroll(self,first,last):
         self.student_yscroll.set(first,last)
@@ -457,7 +467,12 @@ class ReviewFeatures:
             ttk.Radiobutton(filterbar,text=title,variable=self.enrollment_scope,value=value,command=self.enrollment_scope_changed).pack(side='left',padx=(0,8))
         ttk.Label(filterbar,text='成绩单保留全名单，Excel 只统计正常修读学生，重修成绩另表保留。',foreground='#666666').pack(side='left',padx=12)
         ttk.Label(frame,textvariable=self.scope_label,font=('Microsoft YaHei UI',11,'bold')).pack(side='top',fill='x',pady=(0,5))
-        side=ttk.Frame(frame,width=260,padding=10);side.pack(side='left',fill='y');side.pack_propagate(False)
+        # Keep the last export buttons reachable on small or scaled displays.
+        side_panel,side=self._scrollable_tab(frame)
+        side_panel.pack(side='left',fill='y')
+        side_panel._vertical_view.configure(width=262,height=1)
+        self.statistics_options=side_panel._vertical_view
+        side.configure(padding=8)
         ttk.Label(side,text='统计项目',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,12))
         for key,title in SECTIONS.items():ttk.Checkbutton(side,text=title,variable=self.selected_sections[key],command=self.statistics_selection_changed).pack(anchor='w',pady=5)
         bottom=ttk.Frame(side);bottom.pack(side='bottom',fill='x')
