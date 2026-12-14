@@ -60,6 +60,8 @@ try {
         if ($data.course_name -or $data.class_name -or $data.term -or ($data.students | Where-Object { $_.name -or $_.student_id -or $_.usual -or ($_.scores | Where-Object { $_ }) })) { throw 'First launch contains course, roster or grades' }
     }
     Write-Host 'Installed app started, responsive and clean'
+    python scripts/verify_installed_scrolling.py ($proc.MainWindowHandle.ToInt64()) $proc.Id
+    Assert-Success 'Installed window wheel test'
 } finally {
     if (!$proc.HasExited) {
         $null=$proc.CloseMainWindow()

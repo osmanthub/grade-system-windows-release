@@ -781,6 +781,19 @@ class ReviewFeatures:
             self.apply_config_dict(config,autosave_after_apply=False)
         except Exception:self._unreadable_draft=True;self.save_status.set('草稿无法读取，原件已保留。')
 
+    def destroy(self):
+        # Cancel callbacks before Tk forgets their command names. This matters
+        # when a new application window is created in the same interpreter.
+        for name in ('autosave_job','preview_job','statistics_render_job'):
+            token=getattr(self,name,None)
+            if token:
+                self.after_cancel(token)
+                setattr(self,name,None)
+        if getattr(self,'statistics_document',None) is not None:
+            self.statistics_document.close()
+            self.statistics_document=None
+        super().destroy()
+
     def on_close(self):
         self.commit_editors()
         super().on_close()
