@@ -456,21 +456,45 @@ class WindowsScrollTest(unittest.TestCase):
         if not all(user.WindowFromPoint(wt.POINT(x, y-i)) == canvas.winfo_id()
                    for i in range(0,121,10)):
             self.skipTest('No unobscured CI desktop for touch injection')
-        if not user.InitializeTouchInjection(1,3):
+        self.assertEqual(ct.sizeof(Contact),144)
+        if not user.InitializeTouchInjection(10,3):
             self.skipTest('CI session cannot initialize system touch: '+str(ct.get_last_error()))
         contact = Contact()
         contact.pointer.type = 2
-        contact.pointer.id = 1
-        contact.mask = 1
+        contact.pointer.id = 0
+        contact.mask = 7
+        contact.angle = 90
+        contact.pressure = 512
+        time.sleep(.12)
+        synthetic = None
         def inject(height, flags):
             time.sleep(.017)
             contact.pointer.flags = flags
             contact.pointer.point = wt.POINT(x,height)
             contact.area = wt.RECT(x-3,height-3,x+3,height+3)
+            if synthetic:
+                sample = Synthetic(2,contact)
+                return user.InjectSyntheticPointerInput(synthetic,ct.byref(sample),1)
             return user.InjectTouchInput(1,ct.byref(contact))
         before = canvas.yview()[0]
         if not inject(y,0x10006):
-            self.skipTest('CI desktop cannot send touch: '+str(ct.get_last_error()))
+            first_error = ct.get_last_error()
+            # Some virtual desktops support a synthetic touch device but
+            # reject InitializeTouchInjection contacts. The target remains
+            # entirely inside the test report in either case.
+            class Synthetic(ct.Structure):
+                _fields_ = [('type',wt.UINT),('touch',Contact)]
+            if not hasattr(user,'CreateSyntheticPointerDevice'):
+                self.skipTest(f'OS touch unavailable ({first_error})')
+            user.CreateSyntheticPointerDevice.argtypes = [wt.UINT,wt.UINT,wt.UINT]
+            user.CreateSyntheticPointerDevice.restype = wt.HANDLE
+            user.DestroySyntheticPointerDevice.argtypes = [wt.HANDLE]
+            user.InjectSyntheticPointerInput.argtypes = [wt.HANDLE,ct.POINTER(Synthetic),wt.UINT]
+            synthetic = user.CreateSyntheticPointerDevice(2,10,3)
+            if synthetic:
+                self.addCleanup(user.DestroySyntheticPointerDevice,synthetic)
+            if not synthetic or not inject(y,0x10006):
+                self.skipTest(f'Windows OS touch unsupported by CI desktop ({first_error}, {ct.get_last_error()})')
         current = y
         try:
             for i in range(1,13):
@@ -483,7 +507,8 @@ class WindowsScrollTest(unittest.TestCase):
             time.sleep(.015)
             app.update()
         self.assertGreater(canvas.yview()[0],before)
-        print('Windows InjectTouchInput: document scrolled after one-finger swipe',flush=True)
+        api = 'InjectSyntheticPointerInput' if synthetic else 'InjectTouchInput'
+        print(f'Windows {api}: document scrolled after one-finger swipe',flush=True)
 
 
 if __name__ == '__main__':
